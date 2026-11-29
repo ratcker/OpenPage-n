@@ -9,9 +9,9 @@ RUN CGO_ENABLED=0 go build -trimpath -o /deploy-scheduler ./deploy-scheduler
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates git openssh-client \
     && adduser -D -u 65532 -h /home/scheduler scheduler \
-    && mkdir -p /var/lib/openpage/state \
-    && chmod 0700 /var/lib/openpage/state \
-    && chown -R 65532:65532 /var/lib/openpage
+    && mkdir -p /var/lib/openpage/state /var/lib/openpage/worktree /home/scheduler/.ssh \
+    && chmod 0700 /var/lib/openpage/state /var/lib/openpage/worktree /home/scheduler/.ssh \
+    && chown -R 65532:65532 /var/lib/openpage /home/scheduler/.ssh
 RUN case "$(apk --print-arch)" in \
       x86_64) arch=amd64; sha=86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb ;; \
       aarch64) arch=arm64; sha=31c5794dd55c66a51e6b7d2e2ac7a114ae8b1de41ff1d9ba51748ac973b06a08 ;; \

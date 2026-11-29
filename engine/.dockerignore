@@ -26,5 +26,6 @@
 !charts/openpage-app/templates/**
 **/.git
 **/.env*
+**/.engine-secrets
 **/target
 **/*_test.go
