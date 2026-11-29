@@ -156,7 +156,7 @@ func recordObservation(ctx context.Context, db *sql.DB, id string, input observa
 	previousRevision := *input.PreviousRevision
 	sameHead := p.ObservedSHA != nil && *p.ObservedSHA == input.SHA
 	switch {
-	case previousRevision == p.ObservedRevision && sameSHA(input.PreviousSHA, p.ObservedSHA):
+	case previousRevision == p.ObservedRevision && sameString(input.PreviousSHA, p.ObservedSHA):
 		if sameHead {
 			return p, tx.Commit()
 		}
@@ -197,6 +197,13 @@ func recordObservation(ctx context.Context, db *sql.DB, id string, input observa
 		return p, err
 	}
 	if _, err := tx.ExecContext(ctx, `
+		UPDATE deliveries d SET status = 'superseded', updated_at = now()
+		FROM builds b JOIN source_events e ON e.id = b.source_event_id
+		WHERE d.build_id = b.id AND b.project_id = $1 AND e.observed_revision <> $2
+		  AND d.status = 'pending'`, id, p.ObservedRevision); err != nil {
+		return p, err
+	}
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO builds (id, source_event_id, project_id, status, config_snapshot, config_revision)
 		SELECT gen_random_uuid(), $2, id, 'pending', config, config_revision
 		FROM projects WHERE id = $1 AND config IS NOT NULL`, id, eventID); err != nil {
@@ -213,7 +220,7 @@ func supersedePending(ctx context.Context, tx *sql.Tx, projectID string) error {
 	return err
 }
 
-func sameSHA(a, b *string) bool {
+func sameString(a, b *string) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}

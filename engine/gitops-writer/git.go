@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+var (
+	errDirtyCheckout  = errors.New("local GitOps checkout is dirty")
+	errNonFastForward = errors.New("local GitOps checkout cannot be fast-forwarded")
+)
+
 func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 	repo := w.config.LocalPath
 	exists, err := isDirectory(repo)
@@ -70,12 +75,16 @@ func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if status != "" {
-		return "", errors.New("local GitOps checkout must be clean")
+		return "", errDirtyCheckout
 	}
 	if _, err := w.git(ctx, repo, "fetch", "--no-tags", "--no-recurse-submodules", "origin", branchRef); err != nil {
 		return "", err
 	}
 	if _, err := w.git(ctx, repo, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return "", errNonFastForward
+		}
 		return "", fmt.Errorf("local branch cannot be fast-forwarded: %w", err)
 	}
 	if _, err := w.git(ctx, repo, "merge", "--ff-only", "FETCH_HEAD"); err != nil {
@@ -121,6 +130,11 @@ func (w *Writer) publish(ctx context.Context, projectID string) error {
 }
 
 func (w *Writer) git(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := w.gitOutput(ctx, dir, args...)
+	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+func (w *Writer) gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	// stderr может содержать чувствительные данные из SSH или удалённых хуков.
@@ -159,9 +173,9 @@ func (w *Writer) git(ctx context.Context, dir string, args ...string) (string, e
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return "", fmt.Errorf("git %s: %w", args[0], err)
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return strings.TrimSuffix(string(out), "\n"), nil
+	return out, nil
 }
 
 func lockRepository(ctx context.Context, path string) (*os.File, error) {

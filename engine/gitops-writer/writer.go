@@ -79,36 +79,10 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 // Write заменяет манифесты проекта и публикует изменения в настроенную ветку.
 func (w *Writer) Write(ctx context.Context, projectID string, manifests []generator.Manifest) error {
 	projectID = strings.ToLower(projectID)
-	if !uuid.MatchString(projectID) {
-		return errors.New("invalid project UUID")
+	files, err := projectFiles(projectID, manifests)
+	if err != nil {
+		return err
 	}
-	if len(manifests) == 0 {
-		return errors.New("at least one manifest is required")
-	}
-	files := make(map[string]string, len(manifests))
-	namespace := "openpage-" + projectID
-	for i, manifest := range manifests {
-		parsed, err := generator.ParseManifest(manifest.Content)
-		if err != nil || parsed != manifest {
-			return fmt.Errorf("manifest %d has invalid YAML or mismatched metadata", i+1)
-		}
-		if manifest.Kind == "Namespace" {
-			if manifest.APIVersion != "v1" || manifest.Namespace != "" || manifest.Name != namespace {
-				return fmt.Errorf("manifest %d must define the project namespace", i+1)
-			}
-		} else if manifest.Namespace != namespace {
-			return fmt.Errorf("manifest %d must belong to the project namespace", i+1)
-		}
-		name, err := generator.ManifestFilename(manifest)
-		if err != nil {
-			return fmt.Errorf("manifest %d has invalid filename metadata", i+1)
-		}
-		if _, exists := files[name]; exists {
-			return fmt.Errorf("manifest %d has a duplicate filename", i+1)
-		}
-		files[name] = manifest.Content
-	}
-
 	if _, err := w.git(ctx, "", "check-ref-format", "refs/heads/"+w.config.Branch); err != nil {
 		return fmt.Errorf("check configured Git branch: %w", err)
 	}
@@ -123,10 +97,60 @@ func (w *Writer) Write(ctx context.Context, projectID string, manifests []genera
 	defer lock.Close()
 
 	base, err := w.syncRepository(ctx)
+	if errors.Is(err, errDirtyCheckout) || errors.Is(err, errNonFastForward) {
+		// An interrupted publication and user changes can look the same.
+		// Keep the old checkout intact and publish from a fresh clone.
+		dir, err := os.MkdirTemp(filepath.Dir(repo), ".gitops-recovery-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		isolated := *w
+		isolated.config.LocalPath = filepath.Join(dir, "checkout")
+		base, err := isolated.syncRepository(ctx)
+		if err != nil {
+			return err
+		}
+		return isolated.writeProject(ctx, base, projectID, files)
+	}
 	if err != nil {
 		return err
 	}
 	return w.writeProject(ctx, base, projectID, files)
+}
+
+func projectFiles(projectID string, manifests []generator.Manifest) (map[string]string, error) {
+	if !uuid.MatchString(projectID) {
+		return nil, errors.New("invalid project UUID")
+	}
+	if len(manifests) == 0 {
+		return nil, errors.New("at least one manifest is required")
+	}
+	files := make(map[string]string, len(manifests))
+	namespace := "openpage-" + projectID
+	for i, manifest := range manifests {
+		parsed, err := generator.ParseManifest(manifest.Content)
+		if err != nil || parsed != manifest {
+			return nil, fmt.Errorf("manifest %d has invalid YAML or mismatched metadata", i+1)
+		}
+		if manifest.Kind == "Namespace" {
+			if manifest.APIVersion != "v1" || manifest.Namespace != "" || manifest.Name != namespace {
+				return nil, fmt.Errorf("manifest %d must define the project namespace", i+1)
+			}
+		} else if manifest.Namespace != namespace {
+			return nil, fmt.Errorf("manifest %d must belong to the project namespace", i+1)
+		}
+		name, err := generator.ManifestFilename(manifest)
+		if err != nil {
+			return nil, fmt.Errorf("manifest %d has invalid filename metadata", i+1)
+		}
+		if _, exists := files[name]; exists {
+			return nil, fmt.Errorf("manifest %d has a duplicate filename", i+1)
+		}
+		files[name] = manifest.Content
+	}
+
+	return files, nil
 }
 
 func (w *Writer) writeProject(ctx context.Context, base, projectID string, files map[string]string) error {

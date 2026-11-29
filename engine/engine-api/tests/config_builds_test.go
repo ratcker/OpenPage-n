@@ -38,18 +38,31 @@ type configResponse struct {
 }
 
 type claimResponse struct {
-	ID             string          `json:"id"`
-	SourceEventID  string          `json:"source_event_id"`
-	ProjectID      string          `json:"project_id"`
-	RepoURL        string          `json:"repo_url"`
-	SHA            string          `json:"sha"`
-	Status         string          `json:"status"`
-	ConfigRevision int64           `json:"config_revision"`
-	ConfigSnapshot json.RawMessage `json:"config_snapshot"`
+	ID                 string            `json:"id"`
+	SourceEventID      string            `json:"source_event_id"`
+	ProjectID          string            `json:"project_id"`
+	RepoURL            string            `json:"repo_url"`
+	SHA                string            `json:"sha"`
+	Status             string            `json:"status"`
+	ConfigRevision     int64             `json:"config_revision"`
+	ConfigSnapshot     json.RawMessage   `json:"config_snapshot"`
+	PipelineRuns       map[string]string `json:"pipeline_runs"`
+	ImageDigests       map[string]string `json:"image_digests"`
+	PipelineRunCleanup map[string]bool   `json:"pipeline_run_cleanup"`
+	FailedService      *string           `json:"failed_service"`
+}
+
+type buildStateResponse struct {
+	ID                 string            `json:"id"`
+	Status             string            `json:"status"`
+	PipelineRuns       map[string]string `json:"pipeline_runs"`
+	ImageDigests       map[string]string `json:"image_digests"`
+	PipelineRunCleanup map[string]bool   `json:"pipeline_run_cleanup"`
+	FailedService      *string           `json:"failed_service"`
 }
 
 func TestConfigAndCIValidation(t *testing.T) {
-	h := engineapi.NewHandler(nil, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(nil, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	for _, config := range []string{
 		`null`,
 		`{"hostname":"домен.example.org","services":{"frontend":{"dockerfile":"Dockerfile"}}}`,
@@ -72,17 +85,19 @@ func TestConfigAndCIValidation(t *testing.T) {
 	configPath := createPath + "/" + projectID + "/config"
 	expectStatus(t, request(h, "PUT", configPath, ciTestToken, "{}"), 401)
 	expectStatus(t, request(h, "POST", claimPath, watcherTestToken, ""), 401)
+	expectStatus(t, request(h, "GET", buildsPath+"/running", watcherTestToken, ""), 401)
 	expectStatus(t, request(h, "PATCH", buildsPath+"/"+projectID, platformTestToken, "{}"), 401)
-	for _, body := range []string{`{}`, `{"pipeline_run":"Not Valid"}`, `{"status":"pending"}`,
-		`{"status":"succeeded"}`, `{"status":"succeeded","image_digests":{"frontend":"ghcr.io/example/frontend:latest"}}`,
-		`{"status":"failed","image_digests":{}}`} {
+	for _, body := range []string{`{}`, `{"pipeline_run":"run-1"}`,
+		`{"pipeline_runs":{"frontend":"Not Valid"}}`, `{"status":"pending"}`,
+		`{"image_digests":{"frontend":"ghcr.io/example/frontend:latest"}}`,
+		`{"pipeline_run_cleanup":{"frontend":false}}`} {
 		expectStatus(t, request(h, "PATCH", buildsPath+"/"+projectID, ciTestToken, body), 400)
 	}
 }
 
 func TestProjectConfigRevisions(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	// Конверт тестовый. Проверяем только сохранение ciphertext как непрозрачной строки.
 	envelope := make([]byte, 2+256+16)
 	envelope[0] = 1
@@ -114,80 +129,162 @@ func TestProjectConfigRevisions(t *testing.T) {
 
 func TestBuildLifecycleAndSnapshot(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
-	registered := postProject(h, projectID, repoURL, true)
-	expectStatus(t, registered, 201)
-	var original struct {
-		Config json.RawMessage `json:"config"`
-	}
-	if err := json.Unmarshal(registered.Body.Bytes(), &original); err != nil {
-		t.Fatal(err)
-	}
-	expectStatus(t, request(h, "POST", claimPath, ciTestToken, ""), 204)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	runningPath := buildsPath + "/running"
+	expectStatus(t, request(h, "GET", runningPath, ciTestToken, ""), 204)
+	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
-	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
-	expectStatus(t, postObservation(h, projectID, shaA, 1, shaA), 200)
-	assertBuildCounts(t, db, map[string]int{"pending": 1})
 	expectStatus(t, postObservation(h, projectID, shaA, 1, shaB), 200)
 	assertBuildCounts(t, db, map[string]int{"pending": 1, "superseded": 1})
-
 	expectStatus(t, putConfig(h, projectID, 1, bothConfig), 200)
-	expectStatus(t, postObservation(h, projectID, shaB, 2, shaB), 200)
-	assertBuildCounts(t, db, map[string]int{"pending": 1, "superseded": 1})
+
 	first := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
 	if first.SHA != shaB || first.RepoURL != repoURL || first.ProjectID != projectID ||
-		first.ConfigRevision != 1 || first.Status != "running" || first.SourceEventID == "" || first.ID == "" {
-		t.Fatal("claim returned unexpected build coordinates")
+		first.ConfigRevision != 1 || first.Status != "running" || first.SourceEventID == "" || first.ID == "" ||
+		!strings.Contains(string(first.ConfigSnapshot), "\"frontend\"") ||
+		strings.Contains(string(first.ConfigSnapshot), "\"backend\"") {
+		t.Fatalf("unexpected first claim: %+v", first)
 	}
-	if string(first.ConfigSnapshot) != string(original.Config) {
-		t.Fatal("claim returned a different configuration snapshot after PUT")
+	if len(first.PipelineRuns) != 0 || len(first.ImageDigests) != 0 || len(first.PipelineRunCleanup) != 0 {
+		t.Fatal("new build has nonempty CI state")
 	}
-	path := buildsPath + "/" + first.ID
-	patch := func(body string, status int) {
+	restarted := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	recovered := readClaim(t, request(restarted, "GET", runningPath, ciTestToken, ""))
+	if recovered.ID != first.ID || recovered.SourceEventID != first.SourceEventID ||
+		string(recovered.ConfigSnapshot) != string(first.ConfigSnapshot) {
+		t.Fatal("running endpoint did not return the claimed snapshot")
+	}
+	firstPath := buildsPath + "/" + first.ID
+	patchFirst := func(body string, want int) buildStateResponse {
 		t.Helper()
-		expectStatus(t, request(h, "PATCH", path, ciTestToken, body), status)
+		resp := request(h, "PATCH", firstPath, ciTestToken, body)
+		expectStatus(t, resp, want)
+		if want != 200 {
+			return buildStateResponse{}
+		}
+		return readBuildState(t, resp)
 	}
-	patch(`{"pipeline_run":"run-1"}`, 200)
-	patch(`{"pipeline_run":"run-1"}`, 200)
-	patch(`{"pipeline_run":"run-2"}`, 409)
-	assertBuildCounts(t, db, map[string]int{"running": 1, "superseded": 1})
+	patchFirst(`{"pipeline_runs":{"frontend":"front-run-1"}}`, 200)
+	patchFirst(`{"pipeline_runs":{"frontend":"front-run-1"}}`, 200)
+	patchFirst(`{"pipeline_runs":{"frontend":"front-run-2"}}`, 409)
+	patchFirst(`{"pipeline_runs":{"backend":"back-run-1"}}`, 400)
+	patchFirst(`{"pipeline_run_cleanup":{"frontend":false}}`, 400)
+	patchFirst(`{"pipeline_run_cleanup":{"backend":true}}`, 400)
+	patchFirst(`{"pipeline_run_cleanup":{"frontend":true},"status":"succeeded"}`, 409)
+	patchFirst(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, frontImage), 200)
+	patchFirst(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, frontImage), 200)
+	patchFirst(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, backImage), 409)
+	patchFirst(fmt.Sprintf(`{"image_digests":{"backend":%q}}`, backImage), 400)
+	patchFirst(`{"status":"succeeded"}`, 409)
+	recovered = readClaim(t, request(h, "GET", runningPath, ciTestToken, ""))
+	if recovered.PipelineRuns["frontend"] != "front-run-1" ||
+		recovered.ImageDigests["frontend"] != frontImage || recovered.PipelineRunCleanup["frontend"] {
+		t.Fatal("running endpoint lost intermediate state")
+	}
+
 	expectStatus(t, postObservation(h, projectID, shaB, 2, shaC), 200)
 	expectStatus(t, request(h, "POST", claimPath, ciTestToken, ""), 204)
-	assertBuildCounts(t, db, map[string]int{"pending": 1, "running": 1, "superseded": 1})
-
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, `UPDATE builds SET config_snapshot = '{}' WHERE id = $1`, first.ID); err == nil {
+	if _, err := db.ExecContext(ctx, "UPDATE builds SET config_snapshot = '{}' WHERE id = $1", first.ID); err == nil {
 		t.Fatal("database allowed changing the snapshot")
 	}
-	var preserved bool
-	if err := db.QueryRowContext(ctx, `
-		SELECT config_snapshot = $2::jsonb AND config_revision = 1 FROM builds WHERE id = $1`,
-		first.ID, string(first.ConfigSnapshot)).Scan(&preserved); err != nil || !preserved {
-		t.Fatalf("snapshot changed, query error: %v", err)
+	firstDone := patchFirst(`{"pipeline_run_cleanup":{"frontend":true},"status":"succeeded"}`, 200)
+	if firstDone.Status != "succeeded" || firstDone.ImageDigests["frontend"] != frontImage ||
+		!firstDone.PipelineRunCleanup["frontend"] {
+		t.Fatal("unexpected first terminal state")
 	}
-	patch(fmt.Sprintf(`{"status":"succeeded","image_digests":{"backend":%q}}`, backImage), 400)
-	success := fmt.Sprintf(`{"status":"succeeded","image_digests":{"frontend":%q}}`, frontImage)
-	patch(success, 200)
-	patch(success, 200)
-	patch(`{"pipeline_run":"run-1"}`, 200)
-	patch(strings.Replace(success, frontImage, backImage, 1), 409)
-	patch(`{"status":"failed"}`, 409)
+	patchFirst(`{"pipeline_run_cleanup":{"frontend":true},"status":"succeeded"}`, 200)
+	patchFirst(`{"pipeline_runs":{"frontend":"front-run-1"}}`, 200)
+	patchFirst(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, frontImage), 200)
+	patchFirst(`{"status":"failed"}`, 409)
+	patchFirst(`{"pipeline_runs":{"backend":"new-run"}}`, 400)
+	expectStatus(t, request(h, "GET", runningPath, ciTestToken, ""), 204)
 
-	next := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
-	if next.SHA != shaC || next.ConfigRevision != 2 || !strings.Contains(string(next.ConfigSnapshot), `"backend"`) {
-		t.Fatal("claim did not include the latest configuration")
+	second := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	if second.SHA != shaC || second.ConfigRevision != 2 ||
+		!strings.Contains(string(second.ConfigSnapshot), "\"backend\"") {
+		t.Fatal("second claim did not use the next revision")
 	}
-	expectStatus(t, request(h, "PATCH", buildsPath+"/"+next.ID, ciTestToken, success), 400)
-	expectStatus(t, request(h, "PATCH", buildsPath+"/"+next.ID, ciTestToken, `{"status":"failed"}`), 200)
-	expectStatus(t, request(h, "PATCH", buildsPath+"/"+next.ID, ciTestToken, `{"status":"failed"}`), 200)
+	secondPath := buildsPath + "/" + second.ID
+	patchSecond := func(body string, want int) buildStateResponse {
+		t.Helper()
+		resp := request(h, "PATCH", secondPath, ciTestToken, body)
+		expectStatus(t, resp, want)
+		if want != 200 {
+			return buildStateResponse{}
+		}
+		return readBuildState(t, resp)
+	}
+	patchSecond(`{"status":"succeeded"}`, 409)
+	patchSecond(`{"pipeline_run_cleanup":{"frontend":true}}`, 409)
+	patchSecond(`{"pipeline_runs":{"frontend":"front-run-2"}}`, 200)
+	patchSecond(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, frontImage), 200)
+	patchSecond(`{"pipeline_run_cleanup":{"frontend":true}}`, 200)
+	patchSecond(`{"status":"succeeded"}`, 409)
+	patchSecond(`{"pipeline_runs":{"backend":"front-run-2"}}`, 409)
+	patchSecond(`{"pipeline_runs":{"backend":"back-run-2"}}`, 200)
+	patchSecond(fmt.Sprintf(`{"image_digests":{"backend":%q}}`, backImage), 200)
+	patchSecond(`{"status":"succeeded"}`, 409)
+	recovered = readClaim(t, request(h, "GET", runningPath, ciTestToken, ""))
+	if len(recovered.PipelineRuns) != 2 || len(recovered.ImageDigests) != 2 ||
+		!recovered.PipelineRunCleanup["frontend"] || recovered.PipelineRunCleanup["backend"] {
+		t.Fatal("running endpoint returned incorrect two-service state")
+	}
+	secondDone := patchSecond(`{"pipeline_run_cleanup":{"backend":true},"status":"succeeded"}`, 200)
+	if secondDone.Status != "succeeded" || len(secondDone.ImageDigests) != 2 ||
+		!secondDone.PipelineRunCleanup["backend"] {
+		t.Fatal("two-service build did not finish correctly")
+	}
+	patchSecond(`{"status":"succeeded"}`, 200)
+	patchSecond(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, backImage), 409)
+	expectStatus(t, request(h, "GET", runningPath, ciTestToken, ""), 204)
 	expectStatus(t, request(h, "PATCH", buildsPath+"/"+disabledID, ciTestToken, `{"status":"failed"}`), 404)
-	assertBuildCounts(t, db, map[string]int{"failed": 1, "succeeded": 1, "superseded": 1})
+	assertBuildCounts(t, db, map[string]int{"succeeded": 2, "superseded": 1})
+}
+
+func TestFailedBuildKeepsIntermediateResults(t *testing.T) {
+	db, _ := testDB(t)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
+	expectStatus(t, putConfig(h, projectID, 1, bothConfig), 200)
+	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
+	build := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	path := buildsPath + "/" + build.ID
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"pipeline_runs":{"frontend":"front-failed"}}`), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken,
+		fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, frontImage)), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"status":"failed"}`), 409)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"pipeline_run_cleanup":{"frontend":true}}`), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"failed_service":"backend"}`), 409)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"failed_service":"frontend"}`), 409)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"pipeline_runs":{"backend":"back-failed"}}`), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"failed_service":"backend"}`), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"failed_service":"backend"}`), 200)
+	recovered := readClaim(t, request(h, "GET", buildsPath+"/running", ciTestToken, ""))
+	if recovered.FailedService == nil || *recovered.FailedService != "backend" || recovered.PipelineRunCleanup["backend"] {
+		t.Fatal("running build lost the failure or prematurely confirmed cleanup")
+	}
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"status":"failed"}`), 409)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"pipeline_run_cleanup":{"backend":true}}`), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"status":"succeeded"}`), 409)
+	resp := request(h, "PATCH", path, ciTestToken, `{"status":"failed"}`)
+	expectStatus(t, resp, 200)
+	state := readBuildState(t, resp)
+	if state.Status != "failed" || state.ImageDigests["frontend"] != frontImage ||
+		state.PipelineRuns["frontend"] != "front-failed" || !state.PipelineRunCleanup["frontend"] ||
+		state.FailedService == nil || *state.FailedService != "backend" || !state.PipelineRunCleanup["backend"] {
+		t.Fatal("failed build did not preserve intermediate state")
+	}
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"status":"failed"}`), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken,
+		fmt.Sprintf(`{"image_digests":{"backend":%q}}`, backImage)), 409)
+	expectStatus(t, request(h, "GET", buildsPath+"/running", ciTestToken, ""), 204)
 }
 
 func TestConcurrentClaims(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	for _, id := range []string{projectID, disabledID} {
 		expectStatus(t, postProject(h, id, repoURL, true), 201)
 		expectStatus(t, postObservation(h, id, "", 0, shaA), 200)
@@ -218,7 +315,7 @@ func TestConcurrentClaims(t *testing.T) {
 
 func TestClaimSkipsStalePendingBuilds(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	expectStatus(t, postObservation(h, projectID, shaA, 1, shaB), 200)
@@ -231,9 +328,49 @@ func TestClaimSkipsStalePendingBuilds(t *testing.T) {
 	expectStatus(t, request(h, "POST", claimPath, ciTestToken, ""), 204)
 }
 
+func TestPipelineRunMigration(t *testing.T) {
+	db, migrations := testDB(t)
+	if err := migrations.Migrate(3); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+	defer cancel()
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO projects (id, repo_url, config, config_revision) VALUES ($1, $2, $3::jsonb, 1)",
+		projectID, repoURL, basicConfig); err != nil {
+		t.Fatal(err)
+	}
+	var eventID string
+	if err := db.QueryRowContext(ctx,
+		"INSERT INTO source_events (id, project_id, sha, observed_revision) VALUES (gen_random_uuid(), $1, $2, 1) RETURNING id",
+		projectID, shaA).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	var buildID string
+	if err := db.QueryRowContext(ctx,
+		"INSERT INTO builds (id, source_event_id, project_id, status, config_snapshot, config_revision, pipeline_run) VALUES (gen_random_uuid(), $1, $2, 'running', $3::jsonb, 1, 'legacy-run') RETURNING id",
+		eventID, projectID, basicConfig).Scan(&buildID); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(); err != nil {
+		t.Fatal(err)
+	}
+	var runs, digests, cleanup []byte
+	if err := db.QueryRowContext(ctx,
+		"SELECT pipeline_runs, image_digests, pipeline_run_cleanup FROM builds WHERE id = $1",
+		buildID).Scan(&runs, &digests, &cleanup); err != nil {
+		t.Fatal(err)
+	}
+	if string(runs) != `{"frontend": "legacy-run"}` ||
+		string(digests) != `{}` ||
+		string(cleanup) != `{"frontend": false}` {
+		t.Fatalf("unexpected migrated CI state: runs=%s digests=%s cleanup=%s", runs, digests, cleanup)
+	}
+}
+
 func TestUpgradePreservesExistingProjects(t *testing.T) {
 	db, migrations := testDB(t)
-	if err := migrations.Steps(-2); err != nil {
+	if err := migrations.Migrate(1); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
@@ -244,7 +381,7 @@ func TestUpgradePreservesExistingProjects(t *testing.T) {
 	if err := migrations.Up(); err != nil {
 		t.Fatal(err)
 	}
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	expectStatus(t, putConfig(h, projectID, 0, basicConfig), 200)
 	assertBuildCounts(t, db, map[string]int{})
@@ -261,6 +398,16 @@ func readClaim(t *testing.T, resp *httptest.ResponseRecorder) claimResponse {
 	t.Helper()
 	expectStatus(t, resp, 200)
 	var result claimResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func readBuildState(t *testing.T, resp *httptest.ResponseRecorder) buildStateResponse {
+	t.Helper()
+	expectStatus(t, resp, 200)
+	var result buildStateResponse
 	if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}

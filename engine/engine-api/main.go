@@ -37,9 +37,9 @@ func run(ctx context.Context) error {
 	platformToken := os.Getenv("ENGINE_PLATFORM_TOKEN")
 	watcherToken := os.Getenv("ENGINE_WATCHER_TOKEN")
 	ciToken := os.Getenv("ENGINE_CI_TOKEN")
-	if dsn == "" || !validToken(platformToken) || !validToken(watcherToken) || !validToken(ciToken) ||
-		platformToken == watcherToken || platformToken == ciToken || watcherToken == ciToken {
-		return errors.New("set ENGINE_DATABASE_URL and distinct ENGINE_PLATFORM_TOKEN, ENGINE_WATCHER_TOKEN and ENGINE_CI_TOKEN")
+	schedulerToken := os.Getenv("ENGINE_SCHEDULER_TOKEN")
+	if dsn == "" || !validDistinctTokens(platformToken, watcherToken, ciToken, schedulerToken) {
+		return errors.New("set ENGINE_DATABASE_URL and distinct ENGINE_PLATFORM_TOKEN, ENGINE_WATCHER_TOKEN, ENGINE_CI_TOKEN and ENGINE_SCHEDULER_TOKEN")
 	}
 	addr := os.Getenv("ENGINE_HTTP_ADDR")
 	if addr == "" {
@@ -62,7 +62,7 @@ func run(ctx context.Context) error {
 	docsEnabled := docsSetting == "" || docsSetting == "true"
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           engineapi.NewHandler(db, platformToken, watcherToken, ciToken, docsEnabled),
+		Handler:           engineapi.NewHandler(db, platformToken, watcherToken, ciToken, schedulerToken, docsEnabled),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      20 * time.Second,
@@ -119,4 +119,15 @@ func validToken(token string) bool {
 		}
 	}
 	return token != ""
+}
+
+func validDistinctTokens(tokens ...string) bool {
+	seen := make(map[string]bool, len(tokens))
+	for _, token := range tokens {
+		if !validToken(token) || seen[token] {
+			return false
+		}
+		seen[token] = true
+	}
+	return true
 }

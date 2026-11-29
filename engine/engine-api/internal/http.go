@@ -29,7 +29,7 @@ type api struct {
 }
 
 // NewHandler регистрирует маршруты API и, при включении, документацию.
-func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken string, docsEnabled bool) http.Handler {
+func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken string, docsEnabled bool) http.Handler {
 	a := api{db: db}
 	mux := http.NewServeMux()
 	mux.Handle("POST /internal/v1/projects", serviceAuth(platformToken, a.createProject))
@@ -37,7 +37,10 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken string, docsEna
 	mux.Handle("GET /internal/v1/watcher/projects", serviceAuth(watcherToken, a.listProjects))
 	mux.Handle("POST /internal/v1/watcher/projects/{id}/observations", serviceAuth(watcherToken, a.observe))
 	mux.Handle("POST /internal/v1/ci/builds/claim", serviceAuth(ciToken, a.claim))
+	mux.Handle("GET /internal/v1/ci/builds/running", serviceAuth(ciToken, a.runningBuild))
 	mux.Handle("PATCH /internal/v1/ci/builds/{id}", serviceAuth(ciToken, a.patchBuild))
+	mux.Handle("GET /internal/v1/scheduler/deliveries", serviceAuth(schedulerToken, a.schedulerDeliveries))
+	mux.Handle("PATCH /internal/v1/scheduler/deliveries/{id}", serviceAuth(schedulerToken, a.patchDelivery))
 	if docsEnabled {
 		registerDocs(mux)
 	}
@@ -175,12 +178,12 @@ func writeResult(w http.ResponseWriter, status int, value any, err error) {
 		writeJSON(w, status, value)
 	case errors.Is(err, errConflict):
 		writeError(w, http.StatusConflict, "project configuration or observed state conflicts")
-	case errors.Is(err, errBuildConflict):
-		writeError(w, http.StatusConflict, errBuildConflict.Error())
-	case errors.Is(err, errNotFound), errors.Is(err, errBuildNotFound):
+	case errors.Is(err, errBuildConflict), errors.Is(err, errDeliveryConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errNotFound), errors.Is(err, errBuildNotFound), errors.Is(err, errDeliveryNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, errImageDigests):
-		writeError(w, http.StatusBadRequest, errImageDigests.Error())
+	case errors.Is(err, errImageDigests), errors.Is(err, errBuildService):
+		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusServiceUnavailable, "database request timed out")
 	default:

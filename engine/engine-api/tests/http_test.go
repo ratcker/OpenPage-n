@@ -24,19 +24,20 @@ import (
 )
 
 const (
-	dbTimeout         = 5 * time.Second
-	platformTestToken = "platform-test"
-	watcherTestToken  = "watcher-test"
-	ciTestToken       = "ci-test"
-	createPath        = "/internal/v1/projects"
-	listPath          = "/internal/v1/watcher/projects"
-	projectID         = "0812951a-c377-4045-8c09-83595bd5222d"
-	disabledID        = "7ad4d2ed-e588-4809-b686-61b9b5e4275a"
-	repoURL           = "https://github.com/example/repository.git"
-	basicConfig       = `{"hostname":"demo.example.org","services":{"frontend":{"dockerfile":"web/Dockerfile"}}}`
-	shaA              = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	shaB              = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	shaC              = "cccccccccccccccccccccccccccccccccccccccc"
+	dbTimeout          = 5 * time.Second
+	platformTestToken  = "platform-test"
+	watcherTestToken   = "watcher-test"
+	ciTestToken        = "ci-test"
+	schedulerTestToken = "scheduler-test"
+	createPath         = "/internal/v1/projects"
+	listPath           = "/internal/v1/watcher/projects"
+	projectID          = "0812951a-c377-4045-8c09-83595bd5222d"
+	disabledID         = "7ad4d2ed-e588-4809-b686-61b9b5e4275a"
+	repoURL            = "https://github.com/example/repository.git"
+	basicConfig        = `{"hostname":"demo.example.org","services":{"frontend":{"dockerfile":"web/Dockerfile"}}}`
+	shaA               = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	shaB               = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	shaC               = "cccccccccccccccccccccccccccccccccccccccc"
 )
 
 type projectResponse struct {
@@ -79,7 +80,7 @@ func postObservation(h http.Handler, id, previous string, revision int64, sha st
 
 func TestAuthAndValidation(t *testing.T) {
 	// Эти запросы должны завершиться до обращения к БД.
-	h := engineapi.NewHandler(nil, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(nil, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	for _, tc := range []struct {
 		name, method, path, token, body string
 		status                          int
@@ -102,7 +103,7 @@ func TestAuthAndValidation(t *testing.T) {
 
 func TestProjectRegistration(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	repeat := request(h, "POST", createPath, platformTestToken, fmt.Sprintf(`{"id":%q,"repo_url":%q,"config":%s}`, projectID, repoURL, basicConfig))
 	expectStatus(t, repeat, 200)
@@ -126,7 +127,7 @@ func TestProjectRegistration(t *testing.T) {
 
 func TestSourceEventRevisions(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
@@ -167,7 +168,7 @@ func TestSourceEventRevisions(t *testing.T) {
 
 func TestConcurrentObservations(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 
@@ -217,7 +218,7 @@ func TestConcurrentObservations(t *testing.T) {
 
 func TestObservationRollsBackWhenEventInsertFails(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, false)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 
@@ -255,8 +256,8 @@ func TestMigrationDown(t *testing.T) {
 	var gone bool
 	if err := db.QueryRowContext(ctx, `
 		SELECT count(*) = 0 FROM information_schema.tables
-		WHERE table_schema = current_schema() AND table_name IN ('projects', 'source_events', 'builds')`).Scan(&gone); err != nil || !gone {
-		t.Fatalf("expected all three tables removed, got %t, err=%v", gone, err)
+		WHERE table_schema = current_schema() AND table_name IN ('projects', 'source_events', 'builds', 'deliveries')`).Scan(&gone); err != nil || !gone {
+		t.Fatalf("expected all Engine tables removed, got %t, err=%v", gone, err)
 	}
 }
 
