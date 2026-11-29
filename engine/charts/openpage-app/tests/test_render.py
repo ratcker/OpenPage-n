@@ -39,6 +39,7 @@ class TestRender(unittest.TestCase):
         )
         namespace, = (doc["metadata"] for doc in docs if doc["kind"] == "Namespace")
         self.assertEqual(namespace["name"], "openpage-" + self.values["project"]["id"])
+        self.assertEqual(namespace["labels"]["openpage.networking/allow-gateway"], "true")
         self.assertEqual(namespace["labels"]["pod-security.kubernetes.io/enforce"], "restricted")
         self.assertNotIn("namespace", namespace)
         self.assertTrue(all(
@@ -75,6 +76,9 @@ class TestRender(unittest.TestCase):
             self.assertEqual(services[resource_name]["ports"], [{"port": config["port"], "targetPort": config["port"]}])
             self.assertTrue(pod["spec"]["securityContext"]["runAsNonRoot"])
             self.assertEqual(pod["spec"]["securityContext"]["seccompProfile"]["type"], "RuntimeDefault")
+            self.assertEqual(pod["spec"]["securityContext"]["sysctls"], [
+                {"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"},
+            ])
             self.assertFalse(pod["spec"]["automountServiceAccountToken"])
             self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
             self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
@@ -111,6 +115,8 @@ class TestRender(unittest.TestCase):
         self.values["gateway"] = {}
         docs = self.render(self.values)
         self.assertCountEqual([doc["kind"] for doc in docs], ["Namespace", "Deployment", "Deployment", "Service"])
+        namespace, = (doc["metadata"] for doc in docs if doc["kind"] == "Namespace")
+        self.assertEqual(namespace["labels"]["openpage.networking/allow-gateway"], "true")
         deployments = [doc for doc in docs if doc["kind"] == "Deployment"]
         self.assertCountEqual([doc["spec"]["replicas"] for doc in deployments], [0, 1])
         names = [doc["metadata"]["name"] for doc in deployments]
@@ -169,6 +175,7 @@ class TestRender(unittest.TestCase):
         self.assertTrue(pod["securityContext"]["runAsNonRoot"])
         self.assertEqual(pod["securityContext"]["runAsUser"], 70)
         self.assertEqual(pod["securityContext"]["fsGroup"], 70)
+        self.assertNotIn("sysctls", pod["securityContext"])
         self.assertFalse(db["securityContext"]["allowPrivilegeEscalation"])
         self.assertEqual(db["securityContext"]["capabilities"]["drop"], ["ALL"])
 

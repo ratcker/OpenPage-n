@@ -121,10 +121,11 @@ func testBuildRecovery(t *testing.T, fail bool) {
 			created = append(created, service)
 			runs[name] = run
 			run.SetUID("test-uid")
+			applyTektonDefaults(run)
 			digest := "sha256:" + strings.Repeat("a", 64)
 			status := "True"
-			if fail {
-				status = "False"
+			if service == "frontend" {
+				status = "Unknown"
 			}
 			run.Object["status"] = map[string]any{
 				"conditions": []any{map[string]any{"type": "Succeeded", "status": status}},
@@ -204,6 +205,23 @@ func testBuildRecovery(t *testing.T, fail bool) {
 			}
 			stateMu.Unlock()
 		case i == 1:
+			if err != nil {
+				t.Fatal(err)
+			}
+			stateMu.Lock()
+			run := runs[b.PipelineRuns["frontend"]]
+			if len(created) != 1 || run == nil || b.ImageDigests["frontend"] != "" || b.FailedService != "" {
+				stateMu.Unlock()
+				t.Fatal("expected one running PipelineRun with no saved outcome")
+			}
+			status := "True"
+			if fail {
+				status = "False"
+			}
+			_ = unstructured.SetNestedSlice(run.Object, []any{map[string]any{"type": "Succeeded", "status": status}},
+				"status", "conditions")
+			stateMu.Unlock()
+		case i == 2:
 			if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 				t.Fatalf("expected lost outcome response, got %v", err)
 			}
@@ -212,7 +230,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 				t.Error("temporary HTTP failure should pause without deletion or terminal status")
 			}
 			stateMu.Unlock()
-		case fail && i == 4:
+		case fail && i == 5:
 			if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 				t.Fatalf("expected lost cleanup response, got %v", err)
 			}

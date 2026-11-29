@@ -55,6 +55,87 @@ func TestPipelineRun(t *testing.T) {
 	}
 }
 
+func TestVerifyRunAcceptsTektonDefaults(t *testing.T) {
+	b := sampleBuild()
+	expected := pipelineRun(&b, "frontend")
+	for _, metadata := range []map[string]any{{}, {"creationTimestamp": nil}} {
+		run := expected.DeepCopy()
+		run.SetUID("run-uid")
+		applyTektonDefaults(run)
+		pvcTemplate(run)["metadata"] = metadata
+		before := run.DeepCopy()
+		if err := verifyRun(run, expected); err != nil {
+			t.Fatalf("PVC metadata %v: %v", metadata, err)
+		}
+		if !reflect.DeepEqual(run, before) {
+			t.Fatal("verification mutated the server object")
+		}
+	}
+}
+
+func TestVerifyRunRejectsSpecChangesAfterDefaulting(t *testing.T) {
+	b := sampleBuild()
+	expected := pipelineRun(&b, "frontend")
+	for _, tc := range []struct {
+		name, section, field string
+		value                any
+	}{
+		{"commit SHA", "commit-sha", "value", strings.Repeat("b", 40)},
+		{"Dockerfile", "dockerfile", "value", "Dockerfile.other"},
+		{"image repository", "image-repository", "value", "ghcr.io/other/image"},
+		{"image tag", "image-tag", "value", "latest"},
+		{"workspace name", "workspace", "name", "other"},
+		{"storage class", "claim spec", "storageClassName", "other"},
+		{"PVC annotations", "claim", "metadata", map[string]any{"annotations": map[string]any{"example.org/provisioner": "other"}}},
+		{"invalid PVC metadata", "claim", "metadata", []any{}},
+		{"nonempty PVC status", "claim", "status", map[string]any{"phase": "Bound"}},
+		{"ServiceAccount", "taskRunTemplate", "serviceAccountName", "default"},
+		{"automount token", "podTemplate", "automountServiceAccountToken", true},
+		{"run as root", "securityContext", "runAsUser", int64(0)},
+		{"seccomp profile", "securityContext", "seccompProfile", map[string]any{"type": "Unconfined"}},
+		{"task override", "spec", "taskRunSpecs", []any{map[string]any{"pipelineTaskName": "build", "serviceAccountName": "default"}}},
+		{"different timeout", "timeouts", "tasks", "2h21m0s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := expected.DeepCopy()
+			run.SetUID("run-uid")
+			applyTektonDefaults(run)
+			spec := run.Object["spec"].(map[string]any)
+			taskRun := spec["taskRunTemplate"].(map[string]any)
+			pod := taskRun["podTemplate"].(map[string]any)
+			claim := pvcTemplate(run)
+			sections := map[string]map[string]any{
+				"spec": spec, "timeouts": spec["timeouts"].(map[string]any),
+				"workspace": spec["workspaces"].([]any)[0].(map[string]any),
+				"claim":     claim, "claim spec": claim["spec"].(map[string]any),
+				"taskRunTemplate": taskRun, "podTemplate": pod,
+				"securityContext": pod["securityContext"].(map[string]any),
+			}
+			for _, item := range spec["params"].([]any) {
+				param := item.(map[string]any)
+				sections[param["name"].(string)] = param
+			}
+			sections[tc.section][tc.field] = tc.value
+			if err := verifyRun(run, expected); err == nil || !strings.Contains(err.Error(), "unexpected spec") {
+				t.Fatalf("expected a spec mismatch, got %v", err)
+			}
+		})
+	}
+}
+
+func pvcTemplate(run *unstructured.Unstructured) map[string]any {
+	spec := run.Object["spec"].(map[string]any)
+	return spec["workspaces"].([]any)[0].(map[string]any)["volumeClaimTemplate"].(map[string]any)
+}
+
+func applyTektonDefaults(run *unstructured.Unstructured) {
+	pvc := pvcTemplate(run)
+	pvc["metadata"] = map[string]any{}
+	pvc["status"] = map[string]any{}
+	_ = unstructured.SetNestedField(run.Object, "2h25m0s", "spec", "timeouts", "pipeline")
+	_ = unstructured.SetNestedField(run.Object, "2h20m0s", "spec", "timeouts", "tasks")
+}
+
 func TestImageResult(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	repo := "ghcr.io/openpage-dot-rf/project-frontend"

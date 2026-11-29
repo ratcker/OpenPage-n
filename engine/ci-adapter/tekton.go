@@ -91,41 +91,47 @@ func verifyRun(run, expected *unstructured.Unstructured) error {
 		return fmt.Errorf("PipelineRun %s has unexpected ownership", expected.GetName())
 	}
 
-	// Tekton serializes durations and the embedded PVC metadata through Go types.
 	spec, _, err := unstructured.NestedMap(run.Object, "spec")
 	if err != nil || spec == nil {
 		return fmt.Errorf("PipelineRun %s has invalid spec", expected.GetName())
 	}
 	want, _, _ := unstructured.NestedMap(expected.Object, "spec")
 	for _, candidate := range []map[string]any{spec, want} {
-		for _, field := range []string{"pipeline", "tasks"} {
-			value, _, _ := unstructured.NestedString(candidate, "timeouts", field)
-			if duration, err := time.ParseDuration(value); err == nil {
-				_ = unstructured.SetNestedField(candidate, duration.String(), "timeouts", field)
-			}
-		}
-	}
-	workspaces, _, _ := unstructured.NestedSlice(spec, "workspaces")
-	for _, item := range workspaces {
-		if workspace, ok := item.(map[string]any); ok {
-			meta, _, _ := unstructured.NestedMap(workspace, "volumeClaimTemplate", "metadata")
-			if len(meta) == 0 || reflect.DeepEqual(meta, map[string]any{"creationTimestamp": nil}) {
-				unstructured.RemoveNestedField(workspace, "volumeClaimTemplate", "metadata")
-			}
-		}
-	}
-	if workspaces != nil {
-		_ = unstructured.SetNestedSlice(spec, workspaces, "workspaces")
-	}
-	// Tekton uses spec.status for controls such as cancellation.
-	delete(spec, "status")
-	if spec["managedBy"] == "tekton.dev/pipeline" {
-		delete(spec, "managedBy")
+		normalizeRunSpec(candidate)
 	}
 	if !reflect.DeepEqual(spec, want) {
 		return fmt.Errorf("PipelineRun %s has unexpected spec", expected.GetName())
 	}
 	return nil
+}
+
+func normalizeRunSpec(spec map[string]any) {
+	for _, field := range []string{"pipeline", "tasks"} {
+		value, _, _ := unstructured.NestedString(spec, "timeouts", field)
+		if duration, err := time.ParseDuration(value); err == nil {
+			_ = unstructured.SetNestedField(spec, duration.String(), "timeouts", field)
+		}
+	}
+
+	// Tekton can serialize zero-valued fields of the embedded PVC as empty objects.
+	workspaces, _ := spec["workspaces"].([]any)
+	for _, item := range workspaces {
+		workspace, _ := item.(map[string]any)
+		pvc, _ := workspace["volumeClaimTemplate"].(map[string]any)
+		if metadata, ok := pvc["metadata"].(map[string]any); ok &&
+			(len(metadata) == 0 || reflect.DeepEqual(metadata, map[string]any{"creationTimestamp": nil})) {
+			delete(pvc, "metadata")
+		}
+		if status, ok := pvc["status"].(map[string]any); ok && len(status) == 0 {
+			delete(pvc, "status")
+		}
+	}
+
+	// Tekton uses spec.status for controls such as cancellation.
+	delete(spec, "status")
+	if spec["managedBy"] == "tekton.dev/pipeline" {
+		delete(spec, "managedBy")
+	}
 }
 
 func succeededCondition(run *unstructured.Unstructured) (string, error) {

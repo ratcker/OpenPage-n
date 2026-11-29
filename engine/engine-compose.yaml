@@ -126,6 +126,8 @@ services:
       - ${SCHEDULER_RENDER_TIMEOUT:-30s}
       - -git-timeout
       - ${SCHEDULER_GIT_TIMEOUT:-90s}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       ENGINE_API_URL: http://engine-api:4444
       ENGINE_SCHEDULER_TOKEN: ${ENGINE_SCHEDULER_TOKEN:?set ENGINE_SCHEDULER_TOKEN}

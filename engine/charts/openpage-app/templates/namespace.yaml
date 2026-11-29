@@ -8,4 +8,5 @@ metadata:
   name: {{ $name | quote }}
   labels:
     openpage/project-id: {{ .Values.project.id | lower | quote }}
+    openpage.networking/allow-gateway: "true"
     pod-security.kubernetes.io/enforce: restricted
