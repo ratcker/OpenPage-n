@@ -1,8 +1,42 @@
 import logging
 import time
 
+from django.conf import settings
+from django.http import JsonResponse
 
 logger = logging.getLogger("backend.requests")
+
+
+class RequestBodyLimitMiddleware:
+    """Reject oversized request bodies before Django parses or buffers them."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        content_length = request.META.get("CONTENT_LENGTH")
+        if content_length:
+            try:
+                content_length = int(content_length)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {"detail": "Invalid Content-Length header."}, status=400
+                )
+
+            content_type = request.META.get("CONTENT_TYPE", "").partition(";")[0]
+            if content_type == "application/json" or content_type.endswith("+json"):
+                maximum = settings.REQUEST_MAX_JSON_BYTES
+            elif content_type == "multipart/form-data":
+                maximum = settings.REQUEST_MAX_MULTIPART_BYTES
+            else:
+                maximum = settings.REQUEST_MAX_OTHER_BYTES
+
+            if content_length < 0 or content_length > maximum:
+                return JsonResponse(
+                    {"detail": "Request body is too large."}, status=413
+                )
+
+        return self.get_response(request)
 
 
 class RequestLoggingMiddleware:
