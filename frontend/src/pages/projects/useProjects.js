@@ -1,0 +1,34 @@
+import { useCallback, useEffect, useState } from 'react';
+
+import { getProjects } from '../../api/projects.js';
+
+export default function useProjects() {
+  const [projects, setProjects] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  const reload = useCallback(() => setAttempt((value) => value + 1), []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(false);
+    getProjects()
+      .then((items) => {
+        if (active) setProjects(items);
+      })
+      .catch(() => {
+        if (active) setError(true);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [attempt]);
+
+  return { projects, loading, error, reload };
+}

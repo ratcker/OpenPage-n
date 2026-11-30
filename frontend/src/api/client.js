@@ -37,6 +37,7 @@ async function readResponse(response) {
   if (!response.ok) {
     const error = new Error(errorMessage(data) || 'Не удалось выполнить запрос.');
     error.status = response.status;
+    error.data = data;
     throw error;
   }
 

@@ -17,6 +17,8 @@ import PublicAuthorPage from './pages/knowledge/PublicAuthorPage/PublicAuthorPag
 import ReaderPage from './pages/knowledge/ReaderPage/ReaderPage.jsx';
 import LoginPage from './pages/LoginPage/LoginPage/LoginPage.jsx';
 import ProfilePage from './pages/ProfilePage/ProfilePage.jsx';
+import ProjectCreatePage from './pages/projects/ProjectCreatePage.jsx';
+import ProjectsPage from './pages/projects/ProjectsPage.jsx';
 import RootPage from './pages/RootPage.jsx';
 
 // Авторизованному пользователю форма входа уже не нужна.
@@ -37,6 +39,22 @@ export default function App() {
       <Route path="/" element={<RootPage />} />
       <Route path="/login" element={<LoginRoute />} />
       <Route path="/hub" element={<HubPage />} />
+      <Route
+        path="/projects"
+        element={(
+          <ProtectedRoute>
+            <ProjectsPage />
+          </ProtectedRoute>
+        )}
+      />
+      <Route
+        path="/projects/new"
+        element={(
+          <ProtectedRoute>
+            <ProjectCreatePage />
+          </ProtectedRoute>
+        )}
+      />
       <Route path="/knowledge" element={<KnowledgePage />} />
       <Route path="/knowledge/authors/:publicId" element={<PublicAuthorPage />} />
       <Route path="/knowledge/articles/:id" element={<ArticlePage />} />
