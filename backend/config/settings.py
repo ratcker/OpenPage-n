@@ -7,7 +7,12 @@ from django.core.exceptions import ImproperlyConfigured
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Основные настройки
-DEBUG = os.environ.get("DJANGO_DEBUG", "True") == "True"
+DEBUG = os.environ.get("DJANGO_DEBUG", "False").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
 if not SECRET_KEY:
     if not DEBUG:
@@ -43,6 +48,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "core.middleware.RequestBodyLimitMiddleware",
+    "core.middleware.RequestLoggingMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -121,6 +128,28 @@ KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES = int(
 )
 if KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES <= 0:
     raise ImproperlyConfigured("KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES must be positive.")
+
+# Bound request parsing independently from individual file validators.
+REQUEST_MAX_JSON_BYTES = int(os.environ.get("REQUEST_MAX_JSON_BYTES", str(1024 * 1024)))
+REQUEST_MAX_OTHER_BYTES = int(
+    os.environ.get("REQUEST_MAX_OTHER_BYTES", str(1024 * 1024))
+)
+REQUEST_MAX_MULTIPART_BYTES = int(
+    os.environ.get(
+        "REQUEST_MAX_MULTIPART_BYTES",
+        str(KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES + 6 * 1024 * 1024),
+    )
+)
+if min(
+    REQUEST_MAX_JSON_BYTES,
+    REQUEST_MAX_OTHER_BYTES,
+    REQUEST_MAX_MULTIPART_BYTES,
+) <= 0:
+    raise ImproperlyConfigured("Request body limits must be positive.")
+DATA_UPLOAD_MAX_MEMORY_SIZE = REQUEST_MAX_JSON_BYTES
+FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 100
+DATA_UPLOAD_MAX_NUMBER_FILES = 10
 
 # Счётчики запросов хранятся в PostgreSQL и общие для всех воркеров Gunicorn.
 CACHES = {
@@ -242,3 +271,39 @@ SIMPLE_JWT = {
 }
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_SSL_REDIRECT = not DEBUG
+SECURE_HSTS_SECONDS = 31_536_000 if not DEBUG else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_HSTS_PRELOAD = False
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "console": {
+            "format": "%(asctime)s %(levelname)s [%(name)s] %(message)s",
+            "datefmt": "%Y-%m-%d %H:%M:%S",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "console",
+        },
+    },
+    "root": {
+        "handlers": ["console"],
+        "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO"),
+    },
+    "loggers": {
+        "django.request": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+    },
+}
