@@ -33,6 +33,7 @@ class DocumentationTests(SimpleTestCase):
             "/api/auth/refresh/": {"post": "auth_refresh"},
             "/api/auth/logout/": {"post": "auth_logout"},
             "/api/auth/me/": {"get": "auth_me"},
+            "/api/projects/": {"get": "projects_list", "post": "projects_create"},
             "/api/knowledge/books/": {
                 "get": "knowledge_books_list",
                 "post": "knowledge_books_upload",
@@ -109,6 +110,8 @@ class DocumentationTests(SimpleTestCase):
         schema = self.schema()
         protected_operations = {
             ("/api/auth/me/", "get"),
+            ("/api/projects/", "get"),
+            ("/api/projects/", "post"),
             ("/api/knowledge/books/", "post"),
             ("/api/knowledge/books/preview/", "post"),
             ("/api/knowledge/books/{book_uuid}/", "patch"),

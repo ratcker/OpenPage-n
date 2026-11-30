@@ -27,6 +27,32 @@ type configuredProject struct {
 	ConfigRevision int64           `json:"config_revision"`
 }
 
+type projectState struct {
+	ID               string  `json:"id"`
+	Enabled          bool    `json:"enabled"`
+	SourceSHA        *string `json:"source_sha"`
+	ObservedRevision int64   `json:"observed_revision"`
+	ConfigRevision   int64   `json:"config_revision"`
+	BuildStatus      *string `json:"build_status"`
+}
+
+func readProjectState(ctx context.Context, db *sql.DB, id string) (projectState, error) {
+	var state projectState
+	err := db.QueryRowContext(ctx, `
+		SELECT p.id, p.enabled, p.observed_sha, p.observed_revision, p.config_revision, b.status
+		FROM projects p
+		LEFT JOIN source_events e ON e.project_id = p.id
+		    AND e.observed_revision = p.observed_revision AND e.sha = p.observed_sha
+		LEFT JOIN builds b ON b.source_event_id = e.id AND b.project_id = p.id
+		    AND b.config_revision = p.config_revision
+		WHERE p.id = $1`, id).Scan(&state.ID, &state.Enabled, &state.SourceSHA,
+		&state.ObservedRevision, &state.ConfigRevision, &state.BuildStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errNotFound
+	}
+	return state, err
+}
+
 type observation struct {
 	PreviousSHA      *string `json:"previous_sha"`
 	PreviousRevision *int64  `json:"previous_revision"`

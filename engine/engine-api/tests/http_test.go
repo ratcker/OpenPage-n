@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,8 @@ func TestAuthAndValidation(t *testing.T) {
 		{"missing auth", "POST", createPath, "", "", 401},
 		{"wrong token", "GET", listPath, "wrong", "", 401},
 		{"wrong role", "POST", createPath, watcherTestToken, "", 401},
+		{"wrong state role", "GET", createPath + "/" + projectID + "/state", watcherTestToken, "", 401},
+		{"invalid state id", "GET", createPath + "/bad/state", platformTestToken, "", 400},
 		{"wrong observation role", "POST", listPath + "/" + projectID + "/observations", platformTestToken, "", 401},
 		{"invalid id", "POST", createPath, platformTestToken, `{"id":"bad","repo_url":"https://github.com/example/repo"}`, 400},
 		{"invalid URL", "POST", createPath, platformTestToken, fmt.Sprintf(`{"id":%q,"repo_url":"http://github.com/example/repo"}`, projectID), 400},
@@ -99,6 +102,48 @@ func TestAuthAndValidation(t *testing.T) {
 			expectStatus(t, request(h, tc.method, tc.path, tc.token, tc.body), tc.status)
 		})
 	}
+}
+
+func TestProjectState(t *testing.T) {
+	db, _ := testDB(t)
+	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	path := createPath + "/" + projectID + "/state"
+	expectStatus(t, request(h, "GET", path, platformTestToken, ""), 404)
+	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
+
+	checkState := func(sha, status any, observed, config int) {
+		t.Helper()
+		resp := request(h, "GET", path, platformTestToken, "")
+		expectStatus(t, resp, 200)
+		want := map[string]any{
+			"id": projectID, "enabled": true, "source_sha": sha, "build_status": status,
+			"observed_revision": float64(observed), "config_revision": float64(config),
+		}
+		var result map[string]any
+		if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(result, want) {
+			t.Fatalf("state = %v, want %v", result, want)
+		}
+	}
+
+	checkState(nil, nil, 0, 1)
+	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
+	checkState(shaA, "pending", 1, 1)
+	build := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	checkState(shaA, "running", 1, 1)
+	buildPath := buildsPath + "/" + build.ID
+	expectStatus(t, request(h, "PATCH", buildPath, ciTestToken,
+		`{"pipeline_runs":{"frontend":"frontend-run"}}`), 200)
+	expectStatus(t, request(h, "PATCH", buildPath, ciTestToken,
+		fmt.Sprintf(`{"image_digests":{"frontend":%q},"pipeline_run_cleanup":{"frontend":true},"status":"succeeded"}`, frontImage)), 200)
+	checkState(shaA, "succeeded", 1, 1)
+
+	expectStatus(t, putConfig(h, projectID, 1, bothConfig), 200)
+	checkState(shaA, nil, 1, 2)
+	expectStatus(t, postObservation(h, projectID, shaA, 1, shaB), 200)
+	checkState(shaB, "pending", 2, 2)
 }
 
 func TestProjectRegistration(t *testing.T) {

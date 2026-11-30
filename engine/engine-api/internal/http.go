@@ -33,6 +33,7 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken
 	a := api{db: db}
 	mux := http.NewServeMux()
 	mux.Handle("POST /internal/v1/projects", serviceAuth(platformToken, a.createProject))
+	mux.Handle("GET /internal/v1/projects/{id}/state", serviceAuth(platformToken, a.projectState))
 	mux.Handle("PUT /internal/v1/projects/{id}/config", serviceAuth(platformToken, a.configureProject))
 	mux.Handle("GET /internal/v1/watcher/projects", serviceAuth(watcherToken, a.listProjects))
 	mux.Handle("POST /internal/v1/watcher/projects/{id}/observations", serviceAuth(watcherToken, a.observe))
@@ -45,6 +46,19 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken
 		registerDocs(mux)
 	}
 	return mux
+}
+
+func (a api) projectState(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "id must be a UUID")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+	state, err := readProjectState(ctx, a.db, id)
+	w.Header().Set("Cache-Control", "no-store")
+	writeResult(w, http.StatusOK, state, err)
 }
 
 func (a api) createProject(w http.ResponseWriter, r *http.Request) {

@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "core",
     "accounts",
     "knowledge",
+    "projects",
     "rest_framework_simplejwt.token_blacklist",
 ]
 
@@ -121,6 +122,13 @@ KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES = int(
 )
 if KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES <= 0:
     raise ImproperlyConfigured("KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES must be positive.")
+
+# Регистрация проектов в Engine
+ENGINE_API_URL = os.environ.get("ENGINE_API_URL", "")
+ENGINE_PLATFORM_TOKEN = os.environ.get("ENGINE_PLATFORM_TOKEN", "")
+DJANGO_SCHEDULER_TOKEN = os.environ.get("DJANGO_SCHEDULER_TOKEN", "")
+PROJECTS_BASE_DOMAIN = os.environ.get("PROJECTS_BASE_DOMAIN", "")
+SEALED_SECRETS_CERT_PATH = os.environ.get("SEALED_SECRETS_CERT_PATH", "")
 
 # Счётчики запросов хранятся в PostgreSQL и общие для всех воркеров Gunicorn.
 CACHES = {
@@ -221,6 +229,7 @@ SPECTACULAR_SETTINGS = {
             "name": "База знаний",
             "description": "Загрузка книг, каталог, библиотека и профиль автора.",
         },
+        {"name": "Проекты", "description": "Список и регистрация своих проектов."},
     ],
     "SWAGGER_UI_SETTINGS": {
         "deepLinking": True,

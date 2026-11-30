@@ -1,0 +1,33 @@
+{% extends "admin/change_form.html" %}
+
+{% block object-tools-items %}
+  {{ block.super }}
+  {% if approval_token %}
+    <li>
+      <form method="post" action="{% url 'admin:projects_project_approve_deployment' original.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ approval_token }}">
+        <button type="submit" class="button">Разрешить развёртывание</button>
+      </form>
+    </li>
+  {% endif %}
+{% endblock %}
+
+{% block after_field_sets %}
+  {{ block.super }}
+  {% if original %}
+    <fieldset class="module aligned">
+      <h2>Развёртывание</h2>
+      {% if deployment_state %}
+        <div class="form-row">Ревизия конфигурации в Engine: {{ deployment_state.config_revision }}</div>
+        <div class="form-row">SHA текущего коммита: <code>{{ deployment_state.source_sha|default:"ожидает наблюдения" }}</code></div>
+        <div class="form-row">Сборка: {{ build_label }}</div>
+        {% if deployment_approved %}
+          <div class="form-row">Развёртывание этой ревизии одобрено.</div>
+        {% endif %}
+      {% else %}
+        <div class="form-row">Состояние проекта в Engine недоступно.</div>
+      {% endif %}
+    </fieldset>
+  {% endif %}
+{% endblock %}

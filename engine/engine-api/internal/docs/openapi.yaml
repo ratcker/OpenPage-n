@@ -65,6 +65,35 @@ paths:
           $ref: '#/components/responses/DatabaseError'
         '503':
           $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/state:
+    get:
+      tags: [Регистрация проектов]
+      operationId: getProjectState
+      summary: Получить текущую ревизию и состояние её сборки
+      description: >
+        Статус сборки соответствует текущему наблюдению HEAD и текущей ревизии конфигурации.
+        Если для этой пары нет сборки, build_status равен null.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: Текущее состояние проекта без конфигурации и секретов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
   /internal/v1/projects/{id}/config:
     put:
       tags: [Регистрация проектов]
@@ -536,6 +565,23 @@ components:
       type: integer
       format: int64
       minimum: 0
+    ProjectState:
+      type: object
+      additionalProperties: false
+      required: [id, enabled, source_sha, observed_revision, config_revision, build_status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        enabled:
+          type: boolean
+        source_sha:
+          $ref: '#/components/schemas/NullableSHA'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        build_status:
+          enum: [pending, running, succeeded, failed, superseded, null]
     ProjectRegistration:
       type: object
       additionalProperties: false
