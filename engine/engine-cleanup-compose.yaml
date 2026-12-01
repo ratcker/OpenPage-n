@@ -1,0 +1,18 @@
+services:
+  deploy-scheduler:
+    environment:
+      SCHEDULER_CLEANUP_KUBECONFIG: /run/secrets/scheduler-cleanup-kubeconfig
+      SCHEDULER_GHCR_TOKEN_FILE: /run/secrets/scheduler-ghcr-delete-token
+    volumes:
+      - type: bind
+        source: ${SCHEDULER_CLEANUP_KUBECONFIG_FILE:?set SCHEDULER_CLEANUP_KUBECONFIG_FILE}
+        target: /run/secrets/scheduler-cleanup-kubeconfig
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SCHEDULER_GHCR_TOKEN_FILE:?set SCHEDULER_GHCR_TOKEN_FILE}
+        target: /run/secrets/scheduler-ghcr-delete-token
+        read_only: true
+        bind:
+          create_host_path: false

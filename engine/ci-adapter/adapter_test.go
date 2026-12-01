@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+)
+
+func TestReconcileAcrossRestarts(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "success"
+		if fail {
+			name = "failed frontend"
+		}
+		t.Run(name, func(t *testing.T) { testBuildRecovery(t, fail) })
+	}
+}
+
+func testBuildRecovery(t *testing.T, fail bool) {
+	t.Helper()
+	b := sampleBuild()
+	var stateMu sync.Mutex
+	claimed, lostRegistrationResponse, lostOutcomeResponse, lostCleanupResponse := false, false, false, false
+	created := []string{}
+	runs := map[string]*unstructured.Unstructured{}
+	pendingPVC := ""
+	const runsPath = "/apis/tekton.dev/v1/namespaces/openpage-ci/pipelineruns"
+	const pvcPath = "/api/v1/namespaces/openpage-ci/persistentvolumeclaims"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		reply := func(value any) { _ = json.NewEncoder(w).Encode(value) }
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == buildsPath+"/running":
+			if !claimed || b.Status != "running" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			reply(b)
+		case r.Method == http.MethodPost && r.URL.Path == buildsPath+"/claim":
+			if claimed {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			claimed = true
+			reply(b)
+		case r.Method == http.MethodPatch && r.URL.Path == buildsPath+"/"+b.ID:
+			var input buildPatch
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for service, name := range input.PipelineRuns {
+				b.PipelineRuns[service] = name
+				b.Cleanup[service] = false
+			}
+			for service, digest := range input.ImageDigests {
+				b.ImageDigests[service] = digest
+			}
+			if input.FailedService != "" {
+				b.FailedService = input.FailedService
+			}
+			for service := range input.Cleanup {
+				name := b.PipelineRuns[service]
+				if pendingPVC == name || runs[name] != nil {
+					t.Errorf("confirmed cleanup with resources still present for %s", service)
+				}
+				b.Cleanup[service] = true
+			}
+			if input.Status != "" {
+				for service := range b.PipelineRuns {
+					if !b.Cleanup[service] {
+						t.Errorf("finished before cleanup of %s", service)
+					}
+				}
+				b.Status = input.Status
+			}
+			if !lostRegistrationResponse && len(input.PipelineRuns) > 0 {
+				lostRegistrationResponse = true
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if !lostOutcomeResponse && (input.FailedService != "" || len(input.ImageDigests) > 0) {
+				lostOutcomeResponse = true
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if fail && !lostCleanupResponse && len(input.Cleanup) > 0 {
+				lostCleanupResponse = true
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			reply(b.buildState)
+		case r.Method == http.MethodPost && r.URL.Path == runsPath:
+			run := new(unstructured.Unstructured)
+			if err := json.NewDecoder(r.Body).Decode(run); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			service := run.GetLabels()["openpage.rf/service"]
+			name := run.GetName()
+			if b.PipelineRuns[service] != name || (service == "backend" && !b.Cleanup["frontend"]) {
+				t.Errorf("created %s before registration or prior service cleanup", service)
+			}
+			created = append(created, service)
+			runs[name] = run
+			run.SetUID("test-uid")
+			applyTektonDefaults(run)
+			digest := "sha256:" + strings.Repeat("a", 64)
+			status := "True"
+			if service == "frontend" {
+				status = "Unknown"
+			}
+			run.Object["status"] = map[string]any{
+				"conditions": []any{map[string]any{"type": "Succeeded", "status": status}},
+				"results": []any{
+					map[string]any{"name": "image-digest", "value": digest},
+					map[string]any{"name": "image-reference", "value": imageRepository(b.ProjectID, service) + "@" + digest},
+				},
+			}
+			// Simulate a run created just before a conflicting POST.
+			w.WriteHeader(http.StatusConflict)
+			reply(metav1.Status{Status: "Failure", Code: 409, Reason: metav1.StatusReasonAlreadyExists})
+		case strings.HasPrefix(r.URL.Path, runsPath+"/"):
+			name := strings.TrimPrefix(r.URL.Path, runsPath+"/")
+			run := runs[name]
+			if run == nil {
+				w.WriteHeader(http.StatusNotFound)
+				reply(metav1.Status{Status: "Failure", Code: 404, Reason: metav1.StatusReasonNotFound})
+				return
+			}
+			if r.Method == http.MethodDelete {
+				service := run.GetLabels()["openpage.rf/service"]
+				if b.ImageDigests[service] == "" && b.FailedService != service {
+					t.Error("deleted before saving the outcome")
+				}
+				var options metav1.DeleteOptions
+				if err := json.NewDecoder(r.Body).Decode(&options); err != nil ||
+					options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground ||
+					options.Preconditions == nil || options.Preconditions.UID == nil || *options.Preconditions.UID != run.GetUID() {
+					t.Error("expected foreground deletion with a UID precondition")
+				}
+				delete(runs, name)
+				pendingPVC = name
+				reply(metav1.Status{Status: "Success"})
+				return
+			}
+			reply(run)
+		case r.Method == http.MethodGet && r.URL.Path == pvcPath:
+			list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaimList"}}
+			if pendingPVC != "" {
+				pvc := unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim"}}
+				pvc.SetName("shared-pvc")
+				pvc.SetOwnerReferences([]metav1.OwnerReference{
+					{APIVersion: tektonVersion, Kind: "PipelineRun", Name: pendingPVC, UID: "test-uid"},
+				})
+				list.Items = append(list.Items, pvc)
+				pendingPVC = ""
+			}
+			reply(list)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	for i := 0; i < 12; i++ {
+		// Each step starts with an empty adapter and reads the saved state.
+		engine, err := newEngineClient(server.URL, "test-token", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kube, err := dynamic.NewForConfig(&rest.Config{Host: server.URL, Timeout: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := adapter{engine, kube.Resource(pipelineRuns).Namespace(namespace), kube.Resource(volumeClaims).Namespace(namespace),
+			slog.New(slog.NewTextHandler(io.Discard, nil))}
+		err = a.reconcile(context.Background())
+		switch {
+		case i == 0:
+			if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("expected lost registration response, got %v", err)
+			}
+			stateMu.Lock()
+			if len(runs) != 0 || b.PipelineRuns["frontend"] == "" {
+				t.Error("creation must wait for confirmation of registration")
+			}
+			stateMu.Unlock()
+		case i == 1:
+			if err != nil {
+				t.Fatal(err)
+			}
+			stateMu.Lock()
+			run := runs[b.PipelineRuns["frontend"]]
+			if len(created) != 1 || run == nil || b.ImageDigests["frontend"] != "" || b.FailedService != "" {
+				stateMu.Unlock()
+				t.Fatal("expected one running PipelineRun with no saved outcome")
+			}
+			status := "True"
+			if fail {
+				status = "False"
+			}
+			_ = unstructured.SetNestedSlice(run.Object, []any{map[string]any{"type": "Succeeded", "status": status}},
+				"status", "conditions")
+			stateMu.Unlock()
+		case i == 2:
+			if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("expected lost outcome response, got %v", err)
+			}
+			stateMu.Lock()
+			if len(runs) != 1 || b.Status != "running" {
+				t.Error("temporary HTTP failure should pause without deletion or terminal status")
+			}
+			stateMu.Unlock()
+		case fail && i == 5:
+			if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("expected lost cleanup response, got %v", err)
+			}
+			stateMu.Lock()
+			if !b.Cleanup["frontend"] || b.Status != "running" {
+				t.Error("cleanup was saved before the terminal status")
+			}
+			stateMu.Unlock()
+		default:
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		stateMu.Lock()
+		finished := b.Status != "running"
+		stateMu.Unlock()
+		if finished {
+			break
+		}
+	}
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	wantStatus, wantServices := "succeeded", []string{"frontend", "backend"}
+	if fail {
+		wantStatus, wantServices = "failed", []string{"frontend"}
+	}
+	if b.Status != wantStatus || !reflect.DeepEqual(created, wantServices) || len(runs) != 0 || pendingPVC != "" {
+		t.Fatalf("status = %s, created = %v, remaining = %d, PVC = %q", b.Status, created, len(runs), pendingPVC)
+	}
+}

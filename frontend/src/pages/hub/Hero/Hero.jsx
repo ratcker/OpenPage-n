@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom';
+
 // Первый экран
 export default function Hero() {
   return (
@@ -8,18 +10,18 @@ export default function Hero() {
         <p className="hero-text">Опенпейч готов разместить ваш сервис у себя.</p>
 
         <div className="hero-actions">
-          <button className="primary-button" type="button">
+          <Link className="primary-button" to="/projects/new">
             Разместить проект
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="m7 4 6 6-6 6" />
             </svg>
-          </button>
-          <button className="hero-secondary-action" type="button">
-            Смотреть проекты
+          </Link>
+          <Link className="hero-secondary-action" to="/projects">
+            Мои проекты
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="m7 4 6 6-6 6" />
             </svg>
-          </button>
+          </Link>
         </div>
       </div>
     </section>

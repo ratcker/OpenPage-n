@@ -35,6 +35,7 @@
 @import "../pages/knowledge/ArticleEditorPage/ArticleEditorPage.css";
 @import "../pages/knowledge/MarkdownContent/MarkdownContent.css";
 @import "../pages/knowledge/ReaderPage/ReaderPage.css";
+@import "../pages/projects/Projects.css";
 @import "../components/Footer/Footer.css";
 @import "shared/responsive.css";
 @import "shared/reduced-motion.css";

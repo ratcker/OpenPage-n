@@ -1,0 +1,1178 @@
+openapi: 3.1.0
+info:
+  title: ОпенПейч Engine API
+  version: 1.0.0
+  description: Внутренний API проектов, наблюдений за HEAD ветки openpage, сборок, доставок GitOps и очистки проектов.
+servers:
+  - url: /
+tags:
+  - name: Регистрация проектов
+    description: Регистрация и изменение конфигурации проектов.
+  - name: Наблюдения за исходниками
+    description: Получение активных проектов и отправка наблюдений за веткой.
+  - name: Сборки
+    description: Получение заданий и запись результатов CI.
+  - name: Доставки
+    description: Очередь публикации манифестов в GitOps.
+  - name: Удаление проектов
+    description: Запрос на удаление и подтверждение шагов очистки.
+paths:
+  /internal/v1/projects:
+    post:
+      tags: [Регистрация проектов]
+      operationId: registerProject
+      summary: Зарегистрировать технический проект
+      description: >
+        UUID выдаёт платформа ОпенПейч. При повторной регистрации API сравнивает repo_url
+        и enabled, а также нормализованную конфигурацию с текущими значениями.
+        UUID удаляемого или удалённого проекта зарегистрировать повторно нельзя.
+        Начальная ревизия конфигурации равна 1. URL проверяется синтаксически.
+      security:
+        - PlatformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectRegistration'
+            example:
+              id: 0812951a-c377-4045-8c09-83595bd5222d
+              repo_url: https://git.example.org/team/app.git
+              config:
+                hostname: demo.example.org
+                services:
+                  frontend: {dockerfile: web/Dockerfile}
+      responses:
+        '200':
+          $ref: '#/components/responses/ConfiguredProjectState'
+          description: Проект с такой конфигурацией уже существует.
+        '201':
+          $ref: '#/components/responses/ConfiguredProjectState'
+          description: Проект создан.
+        '400':
+          description: Некорректный JSON, UUID, URL репозитория или конфигурация.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                malformed:
+                  value: {error: invalid JSON request}
+                invalidProject:
+                  value: {error: id must be a UUID and repo_url must be a public HTTPS URL}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}:
+    delete:
+      tags: [Удаление проектов]
+      operationId: deleteProject
+      summary: Запросить удаление проекта
+      description: >
+        Атомарно отключает проект, переводит его в deleting и завершает ожидающие сборки
+        и доставки со статусом superseded. Начатые сборки и публикации остаются доступны
+        для завершения. Повторный запрос возвращает текущее состояние удаления.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '202':
+          $ref: '#/components/responses/ProjectDeletionState'
+          description: Проект находится в состоянии deleting.
+        '200':
+          $ref: '#/components/responses/ProjectDeletionState'
+          description: Очистка уже завершена, проект в состоянии deleted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/deletion:
+    get:
+      tags: [Удаление проектов]
+      operationId: getProjectDeletion
+      summary: Получить состояние удаления проекта
+      description: >
+        Возвращает текущее состояние, в том числе active до запроса удаления и deleted
+        после завершения очистки. Позволяет восстановить итог после потери HTTP-ответа.
+        На этом этапе Engine сохраняет запись проекта и связанные записи после очистки.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectDeletionState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/state:
+    get:
+      tags: [Регистрация проектов]
+      operationId: getProjectState
+      summary: Получить текущую ревизию и состояние её сборки
+      description: >
+        Статус сборки соответствует текущему наблюдению HEAD и текущей ревизии конфигурации.
+        Если для этой пары нет сборки, build_status равен null.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: Текущее состояние проекта без конфигурации и секретов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/config:
+    put:
+      tags: [Регистрация проектов]
+      operationId: updateProjectConfig
+      summary: Заменить конфигурацию проекта
+      description: >
+        previous_revision сравнивается с текущей config_revision. При изменении конфигурации
+        ревизия увеличивается. Равная нормализованная конфигурация сохраняет ревизию.
+        UUID, repo_url и hostname неизменяемы.
+        Удаляемым и удалённым проектам изменить конфигурацию нельзя.
+        У старых проектов с ревизией 0 hostname устанавливается при первом обновлении.
+        Обновление не создаёт сборок и не меняет состояния или снимки существующих сборок.
+        Новая конфигурация используется при следующем изменении SHA ветки openpage.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectConfigUpdate'
+            example:
+              previous_revision: 1
+              config:
+                hostname: demo.example.org
+                services:
+                  frontend: {dockerfile: web/Dockerfile, port: 3000}
+      responses:
+        '200':
+          $ref: '#/components/responses/ConfiguredProjectState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/watcher/projects:
+    get:
+      tags: [Наблюдения за исходниками]
+      operationId: listWatcherProjects
+      summary: Получить активные проекты
+      description: Возвращает включённые проекты, для которых удаление ещё не запрошено, в порядке UUID. Пустая выборка возвращается как [].
+      security:
+        - WatcherBearer: []
+      responses:
+        '200':
+          description: Активные проекты и последнее состояние, известное Engine.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+              example:
+                - id: 0812951a-c377-4045-8c09-83595bd5222d
+                  repo_url: https://github.com/ratcker/openpage-sandbox.git
+                  observed_sha: null
+                  observed_revision: 0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/watcher/projects/{id}/observations:
+    post:
+      tags: [Наблюдения за исходниками]
+      operationId: recordObservation
+      summary: Сообщить о наблюдении HEAD ветки openpage
+      description: >
+        При изменении SHA увеличивает ревизию и записывает событие в той же транзакции.
+        Для проекта с конфигурацией помечает прежние pending-сборки как superseded и
+        сохраняет новую pending-сборку со снимком конфигурации. Running-сборки продолжаются.
+        Проект с ревизией конфигурации 0 сохраняет наблюдения до получения конфигурации.
+        Совпадающий HEAD и точный повтор перехода к текущей ревизии возвращают 200
+        без нового события. Устаревшее состояние, включая возврат HEAD к прежнему SHA
+        после нескольких изменений, возвращает 409.
+      security:
+        - WatcherBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID ранее зарегистрированного проекта.
+          schema:
+            $ref: '#/components/schemas/ProjectID'
+          example: 0812951a-c377-4045-8c09-83595bd5222d
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Observation'
+            examples:
+              first:
+                summary: Первое наблюдение
+                value:
+                  previous_sha: null
+                  previous_revision: 0
+                  sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              changed:
+                summary: Обновление известного HEAD
+                value:
+                  previous_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                  previous_revision: 1
+                  sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectState'
+          description: Наблюдение принято. Ответ содержит текущее состояние проекта.
+        '400':
+          description: Некорректный UUID, JSON, SHA или ожидаемая ревизия.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                malformed:
+                  value: {error: invalid JSON request}
+                invalidId:
+                  value: {error: id must be a UUID}
+                invalidObservation:
+                  value: {error: expected a nonnegative previous_revision and valid Git SHA values}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Проект с таким UUID не найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: project not found}
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/ci/builds/claim:
+    post:
+      tags: [Сборки]
+      operationId: claimBuild
+      summary: Забрать следующую актуальную сборку
+      description: >
+        Атомарно переводит в running самую раннюю доступную pending-сборку активного
+        проекта для текущего HEAD. Сборка использует исходный снимок конфигурации.
+        Одновременно в Engine может быть только одна running-сборка.
+        После перезапуска CI Adapter сначала вызывает GET /internal/v1/ci/builds/running.
+      security:
+        - CIBearer: []
+      responses:
+        '200':
+          description: Сборка получена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimedBuild'
+              example:
+                id: b67a7810-ccbc-4ed0-85d5-bd89b10d3bc8
+                source_event_id: 34236f20-454e-48f1-8d4e-9d8797312804
+                project_id: 0812951a-c377-4045-8c09-83595bd5222d
+                repo_url: https://git.example.org/team/app.git
+                sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                status: running
+                config_revision: 1
+                config_snapshot:
+                  hostname: demo.example.org
+                  services:
+                    frontend: {dockerfile: web/Dockerfile, context: web, port: 80}
+                  postgresql: {enabled: false}
+                  env: {}
+                  secrets: {}
+                pipeline_runs: {}
+                image_digests: {}
+                pipeline_run_cleanup: {}
+                failed_service: null
+        '204':
+          description: Актуальных ожидающих сборок нет или одна сборка уже выполняется.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/ci/builds/running:
+    get:
+      tags: [Сборки]
+      operationId: getRunningBuild
+      summary: Восстановить текущую running-сборку
+      description: >
+        Возвращает единственную running-сборку со снимком конфигурации и уже
+        сохранёнными результатами. Вызывать перед claim после запуска CI Adapter.
+      security:
+        - CIBearer: []
+      responses:
+        '200':
+          description: Текущая running-сборка.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimedBuild'
+              example:
+                id: b67a7810-ccbc-4ed0-85d5-bd89b10d3bc8
+                source_event_id: 34236f20-454e-48f1-8d4e-9d8797312804
+                project_id: 0812951a-c377-4045-8c09-83595bd5222d
+                repo_url: https://git.example.org/team/app.git
+                sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                status: running
+                config_revision: 1
+                config_snapshot:
+                  hostname: demo.example.org
+                  services:
+                    frontend: {dockerfile: web/Dockerfile, context: web, port: 80}
+                    backend: {dockerfile: Dockerfile, context: ., port: 8000}
+                  postgresql: {enabled: false}
+                  env: {}
+                  secrets: {}
+                pipeline_runs: {frontend: frontend-build-1}
+                image_digests:
+                  frontend: ghcr.io/example/frontend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                pipeline_run_cleanup: {frontend: true}
+                failed_service: null
+        '204':
+          description: Активной running-сборки нет. Тело отсутствует.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/ci/builds/{id}:
+    patch:
+      tags: [Сборки]
+      operationId: updateBuild
+      summary: Записать PipelineRun, digest, очистку или итог сборки
+      description: >
+        Карты пополняются по сервисам из config_snapshot. Имя PipelineRun и digest
+        каждого сервиса неизменяемы; повтор того же значения идемпотентен.
+        pipeline_run_cleanup: true подтверждает удаление PipelineRun и связанного PVC.
+        API сохраняет подтверждение CI Adapter, но не проверяет Kubernetes.
+        Сборка остаётся running, пока все зарегистрированные PipelineRun не очищены.
+        Перед удалением неуспешного PipelineRun адаптер сохраняет failed_service.
+        Это поле неизменяемо и позволяет после перезапуска продолжить очистку.
+        Сервис должен иметь зарегистрированный PipelineRun без digest.
+        С записанным failed_service новые PipelineRun и переход в succeeded запрещены.
+        Для succeeded также нужны PipelineRun и корректный digest каждого сервиса
+        из снимка. Для failed допускаются частичные digest. Новые записи после
+        терминального статуса запрещены; точные повторы принимаются.
+        Начатая сборка удаляемого проекта может завершиться успешно и не создаёт доставку.
+      security:
+        - CIBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BuildPatch'
+            examples:
+              register:
+                value: {pipeline_runs: {frontend: frontend-build-1}}
+              intermediateResult:
+                value:
+                  image_digests:
+                    frontend: ghcr.io/example/frontend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              recordFailure:
+                value: {failed_service: frontend}
+              confirmCleanup:
+                value: {pipeline_run_cleanup: {frontend: true}}
+              succeeded:
+                value: {status: succeeded}
+              failed:
+                value: {status: failed}
+      responses:
+        '200':
+          description: Текущее состояние сборки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuildState'
+              example:
+                id: b67a7810-ccbc-4ed0-85d5-bd89b10d3bc8
+                status: running
+                pipeline_runs: {frontend: frontend-build-1}
+                image_digests:
+                  frontend: ghcr.io/example/frontend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                pipeline_run_cleanup: {frontend: false}
+                failed_service: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Сборка с таким UUID не найдена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: build not found}
+        '409':
+          description: Конфликт имени, digest, подтверждения очистки или перехода состояния.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: 'build state, PipelineRun, digest, or cleanup conflicts'}
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/scheduler/deliveries:
+    get:
+      tags: [Доставки]
+      operationId: listDeliveries
+      summary: Получить ожидающие и начатую доставки
+      description: >
+        Возвращает publishing-доставку первой, даже если её HEAD устарел или проект
+        отключён. Затем возвращает готовые pending-доставки активных проектов для
+        текущей observed_revision в порядке next_attempt_at, created_at, id.
+        Пустая очередь возвращается как []. Запрос не резервирует доставку.
+      security:
+        - SchedulerBearer: []
+      responses:
+        '200':
+          description: Доставки, доступные для обработки или восстановления.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Delivery'
+              example: []
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/scheduler/deliveries/{id}:
+    patch:
+      tags: [Доставки]
+      operationId: updateDelivery
+      summary: Начать попытку или записать её результат
+      description: >
+        Для начала передайте status=publishing, attempt=attempts+1 и новый attempt_id.
+        В транзакции проверяются актуальность, активность проекта, время и свободное
+        место для публикации. Устаревшая pending-доставка становится superseded
+        без начала попытки. Повтор текущей попытки с тем же UUID возвращает
+        фактическое состояние без увеличения attempts. Запросы с устаревшим
+        номером или другим UUID не могут изменить более новую попытку.
+        Для published, pending или superseded укажите номер и UUID начатой
+        попытки. Подтверждённый успех можно записать после смены HEAD.
+        При pending требуется next_attempt_at, last_error можно опустить
+        или передать null. Если HEAD устарел, результат pending сохраняется
+        как superseded и повторная публикация не планируется.
+        При require_current=true устаревшая publishing-доставка вместо этого получает
+        ответ 409 и остаётся publishing для выяснения результата.
+        superseded допустим для устаревших pending и publishing, если публикация
+        не произошла. Для ещё не начатой доставки используется attempt=0 без UUID.
+        При восстановлении publishing сначала выясните результат операции в GitOps.
+        Если is_current=false или project_enabled=false, можно сообщить результат
+        уже начатой операции. Новую операцию для такой доставки запускать нельзя. published означает
+        успешную публикацию манифестов в GitOps.
+        Запрос удаления проекта делает его доставки неактуальными. Подтверждённый итог
+        начатой попытки сохраняется по тем же правилам.
+      security:
+        - SchedulerBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryPatch'
+            examples:
+              start:
+                value: {status: publishing, attempt: 1, attempt_id: f542ec98-9ade-419e-8234-eca2ac2061af}
+              success:
+                value: {status: published, attempt: 1, attempt_id: f542ec98-9ade-419e-8234-eca2ac2061af}
+              retry:
+                value:
+                  status: pending
+                  attempt: 1
+                  attempt_id: f542ec98-9ade-419e-8234-eca2ac2061af
+                  last_error: Temporary GitOps error
+                  next_attempt_at: '2026-11-30T12:10:00Z'
+              supersede:
+                value: {status: superseded, attempt: 1, attempt_id: f542ec98-9ade-419e-8234-eca2ac2061af}
+      responses:
+        '200':
+          description: Фактическое состояние доставки после запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Доставка с таким UUID не найдена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: delivery not found}
+        '409':
+          description: Недопустимый переход, конфликт попытки, проект отключён, время ещё не наступило или место занято.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: delivery state or publication attempt conflicts}
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/scheduler/deletions:
+    get:
+      tags: [Удаление проектов]
+      operationId: listProjectDeletions
+      summary: Получить проекты, готовые к очистке
+      description: >
+        Возвращает проекты в deleting, у которых нет running-сборок и
+        publishing-доставок. Порядок выдачи определяется requested_at и UUID.
+        Чтение списка не резервирует работу.
+      security:
+        - SchedulerBearer: []
+      responses:
+        '200':
+          description: Проекты, готовые к следующему шагу очистки. При отсутствии проектов возвращается [].
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectDeletion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/scheduler/deletions/{id}:
+    patch:
+      tags: [Удаление проектов]
+      operationId: recordProjectCleanupStep
+      summary: Подтвердить шаг очистки
+      description: >
+        Подтвердите удаление ресурса или проверку его отсутствия. Шаги идут в порядке
+        gitops, argocd, namespace, ghcr. Повтор завершённого шага возвращает текущее
+        состояние без изменений и доступен после завершения очистки. Подтверждение
+        ghcr атомарно переводит проект в deleted. API хранит отметки Scheduler.
+      security:
+        - SchedulerBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [step]
+              properties:
+                step:
+                  $ref: '#/components/schemas/ProjectCleanupStep'
+            example: {step: gitops}
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectDeletionState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '409':
+          description: Проект ещё не готов к очистке или нарушен порядок шагов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+components:
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+  securitySchemes:
+    PlatformBearer:
+      type: http
+      scheme: bearer
+      description: Значение ENGINE_PLATFORM_TOKEN без префикса Bearer.
+    WatcherBearer:
+      type: http
+      scheme: bearer
+      description: Значение ENGINE_WATCHER_TOKEN без префикса Bearer.
+    CIBearer:
+      type: http
+      scheme: bearer
+      description: Значение ENGINE_CI_TOKEN без префикса Bearer.
+    SchedulerBearer:
+      type: http
+      scheme: bearer
+      description: Значение ENGINE_SCHEDULER_TOKEN без префикса Bearer.
+  schemas:
+    UUID:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    ProjectID:
+      $ref: '#/components/schemas/UUID'
+    RepoURL:
+      type: string
+      format: uri
+      description: HTTPS URL с DNS-именем и путём. Если указан порт, он должен быть 443. Учетные данные, параметры и фрагмент не поддерживаются.
+    SHA:
+      type: string
+      pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'
+      description: Git SHA из 40 или 64 строчных шестнадцатеричных символов.
+    NullableSHA:
+      anyOf:
+        - $ref: '#/components/schemas/SHA'
+        - type: 'null'
+    Revision:
+      type: integer
+      format: int64
+      minimum: 0
+    ProjectCleanupStep:
+      type: string
+      enum: [gitops, argocd, namespace, ghcr]
+      description: Шаги подтверждают очистку каталога GitOps, Application Argo CD, namespace с ресурсами хранения и пакетов GHCR соответственно.
+    ProjectDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, status, ready, completed_steps, requested_at, updated_at, completed_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        status:
+          type: string
+          enum: [active, deleting, deleted]
+        ready:
+          type: boolean
+          description: true после запроса удаления и завершения всех начатых операций, пока остаются шаги очистки.
+        completed_steps:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/ProjectCleanupStep'
+        requested_at:
+          type: [string, 'null']
+          format: date-time
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+          description: Время запроса удаления или последнего подтверждённого шага.
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+    ProjectState:
+      type: object
+      additionalProperties: false
+      required: [id, enabled, source_sha, observed_revision, config_revision, build_status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        enabled:
+          type: boolean
+        source_sha:
+          $ref: '#/components/schemas/NullableSHA'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        build_status:
+          enum: [pending, running, succeeded, failed, superseded, null]
+    ProjectRegistration:
+      type: object
+      additionalProperties: false
+      required: [id, repo_url, config]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        repo_url:
+          $ref: '#/components/schemas/RepoURL'
+        enabled:
+          type: [boolean, 'null']
+          default: true
+          description: При отсутствии поля или значении null проект считается активным.
+        config:
+          $ref: '#/components/schemas/ProjectConfig'
+    Project:
+      $ref: '#/components/schemas/ProjectFields'
+      unevaluatedProperties: false
+    ConfiguredProject:
+      allOf:
+        - $ref: '#/components/schemas/ProjectFields'
+        - type: object
+          required: [config, config_revision]
+          properties:
+            config:
+              $ref: '#/components/schemas/ProjectConfig'
+            config_revision:
+              $ref: '#/components/schemas/Revision'
+      unevaluatedProperties: false
+    ProjectFields:
+      type: object
+      required: [id, repo_url, observed_sha, observed_revision]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        repo_url:
+          $ref: '#/components/schemas/RepoURL'
+        observed_sha:
+          $ref: '#/components/schemas/NullableSHA'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+    ProjectConfigUpdate:
+      type: object
+      additionalProperties: false
+      required: [previous_revision, config]
+      properties:
+        previous_revision:
+          $ref: '#/components/schemas/Revision'
+          description: Ожидаемая ревизия конфигурации проекта.
+        config:
+          $ref: '#/components/schemas/ProjectConfig'
+    ProjectConfig:
+      type: object
+      additionalProperties: false
+      required: [hostname, services]
+      properties:
+        hostname:
+          type: string
+          maxLength: 253
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'
+          not:
+            pattern: '^[0-9]+(\.[0-9]+){3}$'
+          description: ASCII DNS-имя, IDN в формате Punycode. Хранится в нижнем регистре.
+        services:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            frontend:
+              $ref: '#/components/schemas/ServiceConfig'
+              description: Порт по умолчанию 80.
+            backend:
+              $ref: '#/components/schemas/ServiceConfig'
+              description: Порт по умолчанию 8000.
+        postgresql:
+          type: [object, 'null']
+          additionalProperties: false
+          properties:
+            enabled:
+              type: [boolean, 'null']
+              default: false
+        env:
+          type: [object, 'null']
+          propertyNames:
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
+          additionalProperties:
+            type: string
+          description: Имена переменных должны отличаться от имён в secrets.
+        secrets:
+          type: [object, 'null']
+          propertyNames:
+            pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
+          additionalProperties:
+            type: string
+            contentEncoding: base64
+          description: Значения, уже зашифрованные в формате Sealed Secrets.
+    ServiceConfig:
+      type: object
+      additionalProperties: false
+      required: [dockerfile]
+      properties:
+        dockerfile:
+          type: string
+          minLength: 1
+          description: Относительный путь к файлу без сегментов .., двоеточий и обратных косых черт.
+        context:
+          type: [string, 'null']
+          description: Относительный путь к каталогу по тем же правилам. По умолчанию каталог Dockerfile.
+        port:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 65535
+    ClaimedBuild:
+      type: object
+      additionalProperties: false
+      required: [id, source_event_id, project_id, repo_url, sha, status, config_revision, config_snapshot, pipeline_runs, image_digests, pipeline_run_cleanup, failed_service]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        source_event_id:
+          $ref: '#/components/schemas/UUID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        repo_url:
+          $ref: '#/components/schemas/RepoURL'
+        sha:
+          $ref: '#/components/schemas/SHA'
+        status:
+          const: running
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        config_snapshot:
+          $ref: '#/components/schemas/ProjectConfig'
+        pipeline_runs:
+          $ref: '#/components/schemas/PipelineRuns'
+        image_digests:
+          $ref: '#/components/schemas/ImageDigests'
+        pipeline_run_cleanup:
+          $ref: '#/components/schemas/PipelineRunCleanup'
+        failed_service:
+          enum: [frontend, backend, null]
+          description: Сервис с сохранённой терминальной ошибкой либо null.
+    BuildPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        pipeline_runs:
+          allOf:
+            - $ref: '#/components/schemas/PipelineRuns'
+            - minProperties: 1
+        image_digests:
+          allOf:
+            - $ref: '#/components/schemas/ImageDigests'
+            - minProperties: 1
+        pipeline_run_cleanup:
+          $ref: '#/components/schemas/PipelineRunCleanupPatch'
+        failed_service:
+          enum: [frontend, backend]
+          description: Сервис с терминальной ошибкой, записывается до удаления PipelineRun.
+        status:
+          enum: [succeeded, failed]
+      anyOf:
+        - required: [pipeline_runs]
+        - required: [image_digests]
+        - required: [pipeline_run_cleanup]
+        - required: [status]
+        - required: [failed_service]
+      description: >
+        Требуется непустая карта, failed_service или status.
+        Сервисы каждой карты должны присутствовать в config_snapshot.
+    PipelineRuns:
+      type: object
+      propertyNames:
+        enum: [frontend, backend]
+      additionalProperties:
+        type: string
+        maxLength: 253
+        pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
+      description: Сервис — имя единственного неизменяемого PipelineRun этого сервиса.
+    ImageDigests:
+      type: object
+      propertyNames:
+        enum: [frontend, backend]
+      additionalProperties:
+        type: string
+        pattern: '^((([a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+|localhost)(:[0-9]+)?|[a-zA-Z0-9-]+:[0-9]+|\[[0-9a-fA-F:]+\](:[0-9]+)?)(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$'
+        description: Полная OCI-ссылка, закреплённая по digest.
+    PipelineRunCleanup:
+      type: object
+      propertyNames:
+        enum: [frontend, backend]
+      additionalProperties:
+        type: boolean
+      description: >
+        В ответах false означает, что очистка ещё не подтверждена; true означает
+        подтверждение удаления PipelineRun и связанного PVC. В PATCH принимается
+        только true. Для незарегистрированного PipelineRun ключ отсутствует.
+    PipelineRunCleanupPatch:
+      type: object
+      minProperties: 1
+      propertyNames:
+        enum: [frontend, backend]
+      additionalProperties:
+        const: true
+    BuildState:
+      type: object
+      additionalProperties: false
+      required: [id, status, pipeline_runs, image_digests, pipeline_run_cleanup, failed_service]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        status:
+          enum: [running, succeeded, failed]
+        pipeline_runs:
+          $ref: '#/components/schemas/PipelineRuns'
+        image_digests:
+          $ref: '#/components/schemas/ImageDigests'
+        pipeline_run_cleanup:
+          $ref: '#/components/schemas/PipelineRunCleanup'
+        failed_service:
+          enum: [frontend, backend, null]
+          description: Сервис с сохранённой терминальной ошибкой либо null.
+    DeliveryStatus:
+      type: string
+      enum: [pending, publishing, published, superseded]
+    Delivery:
+      type: object
+      additionalProperties: false
+      required: [id, build_id, project_id, sha, observed_revision, config_revision, config_snapshot,
+                 image_digests, status, attempts, attempt_id, last_error, next_attempt_at, created_at,
+                 updated_at, published_at, is_current, project_enabled]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        build_id:
+          $ref: '#/components/schemas/UUID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        sha:
+          $ref: '#/components/schemas/SHA'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        config_snapshot:
+          $ref: '#/components/schemas/ProjectConfig'
+        image_digests:
+          $ref: '#/components/schemas/ImageDigests'
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        attempts:
+          $ref: '#/components/schemas/Revision'
+        attempt_id:
+          anyOf:
+            - $ref: '#/components/schemas/UUID'
+            - type: 'null'
+          description: UUID последней начатой попытки. До первой попытки равен null.
+        last_error:
+          type: [string, 'null']
+        next_attempt_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        published_at:
+          type: [string, 'null']
+          format: date-time
+        is_current:
+          type: boolean
+          description: observed_revision сборки совпадает с текущей observed_revision проекта, и удаление проекта ещё не запрошено.
+        project_enabled:
+          type: boolean
+    DeliveryPatch:
+      type: object
+      additionalProperties: false
+      required: [status, attempt]
+      properties:
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        attempt:
+          $ref: '#/components/schemas/Revision'
+        attempt_id:
+          anyOf:
+            - $ref: '#/components/schemas/UUID'
+            - type: 'null'
+        last_error:
+          type: [string, 'null']
+        next_attempt_at:
+          type: [string, 'null']
+          format: date-time
+        require_current:
+          type: boolean
+          default: false
+          description: Для pending. Отклоняет переход, если публикация устарела.
+      allOf:
+        - if:
+            properties:
+              attempt: {const: 0}
+          then:
+            properties:
+              status: {const: superseded}
+              attempt_id: {type: 'null'}
+          else:
+            required: [attempt_id]
+            properties:
+              attempt_id:
+                $ref: '#/components/schemas/UUID'
+        - if:
+            properties:
+              status: {const: pending}
+          then:
+            required: [next_attempt_at]
+            properties:
+              next_attempt_at: {type: string, format: date-time}
+          else:
+            properties:
+              next_attempt_at: {type: 'null'}
+              last_error: {type: 'null'}
+              require_current: {const: false}
+    Observation:
+      type: object
+      additionalProperties: false
+      required: [previous_revision, sha]
+      properties:
+        previous_sha:
+          $ref: '#/components/schemas/NullableSHA'
+          description: Последний SHA из состояния проекта. Отсутствие поля эквивалентно null.
+        previous_revision:
+          $ref: '#/components/schemas/Revision'
+          description: Последняя ревизия из состояния проекта.
+        sha:
+          $ref: '#/components/schemas/SHA'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+  responses:
+    ProjectDeletionState:
+      description: Текущее состояние удаления проекта.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProjectDeletion'
+    ConfiguredProjectState:
+      description: Текущее состояние проекта с нормализованной конфигурацией.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ConfiguredProject'
+          example:
+            id: 0812951a-c377-4045-8c09-83595bd5222d
+            repo_url: https://git.example.org/team/app.git
+            observed_sha: null
+            observed_revision: 0
+            config_revision: 1
+            config:
+              hostname: demo.example.org
+              services:
+                frontend: {dockerfile: web/Dockerfile, context: web, port: 80}
+              postgresql: {enabled: false}
+              env: {}
+              secrets: {}
+    BadRequest:
+      description: Некорректные данные запроса.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: invalid JSON request}
+    ProjectNotFound:
+      description: Проект с таким UUID не найден.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: project not found}
+    ProjectState:
+      description: Текущее состояние проекта.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Project'
+          example:
+            id: 0812951a-c377-4045-8c09-83595bd5222d
+            repo_url: https://github.com/ratcker/openpage-sandbox.git
+            observed_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            observed_revision: 1
+    Unauthorized:
+      description: Сервисный токен отсутствует или не подходит для этого маршрута.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: unauthorized}
+    Conflict:
+      description: Конфигурация или ожидаемое состояние не совпадает с сохранённым либо наблюдение отправлено для отключённого проекта.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: project configuration or observed state conflicts}
+    DatabaseError:
+      description: Запрос к базе данных завершился ошибкой.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: database request failed}
+    DatabaseTimeout:
+      description: Превышен тайм-аут запроса к базе данных.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: database request timed out}

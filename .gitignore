@@ -29,10 +29,12 @@ frontend/coverage/
 /notes/*
 
 .env
+/engine/*/target/
 *.local
 
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-engine/
+
+projects.json

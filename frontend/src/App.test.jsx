@@ -198,8 +198,16 @@ describe('авторизация и маршруты', () => {
     expect(screen.getByRole('heading', { name: 'Расположите свой проект на Опенпейч' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'На лендинг' })).toHaveAttribute('href', '/');
     expect(screen.getByRole('link', { name: 'Хаб' })).toHaveAttribute('href', '/hub');
-    expect(screen.getByRole('button', { name: 'Разместить проект' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Смотреть проекты' })).toBeEnabled();
+    expect(screen.getByRole('link', { name: 'Разместить проект' })).toHaveAttribute('href', '/projects/new');
+    expect(screen.getByRole('link', { name: 'Мои проекты' })).toHaveAttribute('href', '/projects');
+  });
+
+  it.each(['/projects', '/projects/new'])('защищает маршрут %s', async (path) => {
+    const fetchMock = mockApi({ '/api/auth/refresh/': anonymousRefresh });
+    renderApp(path);
+
+    expect(await screen.findByRole('heading', { name: 'Войти' })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/projects/');
   });
 
   it('открывает Базу знаний из каталога, сохраняя карточку будущих сервисов', async () => {

@@ -10,6 +10,7 @@ services:
     volumes:
       - ./backend:/app
       - ./data/media:/app/media
+      - ./data/sealed-secrets:/run/sealed-secrets:ro
 
   frontend:
     build:
