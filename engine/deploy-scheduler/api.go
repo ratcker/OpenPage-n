@@ -11,16 +11,67 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
 	deliveriesPath = "/internal/v1/scheduler/deliveries"
+	deletionsPath  = "/internal/v1/scheduler/deletions"
 	authorizePath  = "/api/internal/deployments/authorize/"
 )
 
 var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+var cleanupSteps = [...]string{"gitops", "argocd", "namespace", "ghcr"}
+
+type projectDeletion struct {
+	ID             string   `json:"id"`
+	Status         string   `json:"status"`
+	Ready          bool     `json:"ready"`
+	CompletedSteps []string `json:"completed_steps"`
+}
+
+func (d projectDeletion) valid() bool {
+	n := len(d.CompletedSteps)
+	if !uuidPattern.MatchString(d.ID) || d.CompletedSteps == nil || n > len(cleanupSteps) ||
+		!slices.Equal(d.CompletedSteps, cleanupSteps[:n]) {
+		return false
+	}
+	return (d.Status == "deleting" && d.Ready && n < len(cleanupSteps)) ||
+		(d.Status == "deleted" && !d.Ready && n == len(cleanupSteps))
+}
+
+func (c *apiClient) deletions(ctx context.Context) ([]projectDeletion, error) {
+	var items []projectDeletion
+	if err := c.request(ctx, http.MethodGet, deletionsPath, nil, &items, false); err != nil {
+		return nil, err
+	}
+	if items == nil {
+		return nil, errors.New("Engine API did not return a deletion array")
+	}
+	seen := make(map[string]bool, len(items))
+	for _, d := range items {
+		if !d.valid() || d.Status != "deleting" || seen[d.ID] {
+			return nil, errors.New("Engine API returned an invalid deletion")
+		}
+		seen[d.ID] = true
+	}
+	return items, nil
+}
+
+func (c *apiClient) confirmCleanup(ctx context.Context, d projectDeletion, step string) (projectDeletion, error) {
+	var result projectDeletion
+	err := c.request(ctx, http.MethodPatch, deletionsPath+"/"+d.ID, map[string]string{"step": step}, &result, false)
+	if err != nil {
+		return result, err
+	}
+	if result.ID != d.ID || !result.valid() || !slices.Contains(result.CompletedSteps, step) {
+		return result, errors.New("Engine API did not confirm the cleanup step")
+	}
+	return result, nil
+}
 
 type delivery struct {
 	ID             string            `json:"id"`

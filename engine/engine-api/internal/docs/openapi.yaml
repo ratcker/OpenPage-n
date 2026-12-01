@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: ОпенПейч Engine API
   version: 1.0.0
-  description: Внутренний API конфигурации проектов, наблюдений за HEAD ветки openpage, очереди сборок и доставок GitOps.
+  description: Внутренний API проектов, наблюдений за HEAD ветки openpage, сборок, доставок GitOps и очистки проектов.
 servers:
   - url: /
 tags:
@@ -14,6 +14,8 @@ tags:
     description: Получение заданий и запись результатов CI.
   - name: Доставки
     description: Очередь публикации манифестов в GitOps.
+  - name: Удаление проектов
+    description: Запрос на удаление и подтверждение шагов очистки.
 paths:
   /internal/v1/projects:
     post:
@@ -23,6 +25,7 @@ paths:
       description: >
         UUID выдаёт платформа ОпенПейч. При повторной регистрации API сравнивает repo_url
         и enabled, а также нормализованную конфигурацию с текущими значениями.
+        UUID удаляемого или удалённого проекта зарегистрировать повторно нельзя.
         Начальная ревизия конфигурации равна 1. URL проверяется синтаксически.
       security:
         - PlatformBearer: []
@@ -65,6 +68,62 @@ paths:
           $ref: '#/components/responses/DatabaseError'
         '503':
           $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}:
+    delete:
+      tags: [Удаление проектов]
+      operationId: deleteProject
+      summary: Запросить удаление проекта
+      description: >
+        Атомарно отключает проект, переводит его в deleting и завершает ожидающие сборки
+        и доставки со статусом superseded. Начатые сборки и публикации остаются доступны
+        для завершения. Повторный запрос возвращает текущее состояние удаления.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '202':
+          $ref: '#/components/responses/ProjectDeletionState'
+          description: Проект находится в состоянии deleting.
+        '200':
+          $ref: '#/components/responses/ProjectDeletionState'
+          description: Очистка уже завершена, проект в состоянии deleted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/deletion:
+    get:
+      tags: [Удаление проектов]
+      operationId: getProjectDeletion
+      summary: Получить состояние удаления проекта
+      description: >
+        Возвращает текущее состояние, в том числе active до запроса удаления и deleted
+        после завершения очистки. Позволяет восстановить итог после потери HTTP-ответа.
+        На этом этапе Engine сохраняет запись проекта и связанные записи после очистки.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectDeletionState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
   /internal/v1/projects/{id}/state:
     get:
       tags: [Регистрация проектов]
@@ -103,6 +162,7 @@ paths:
         previous_revision сравнивается с текущей config_revision. При изменении конфигурации
         ревизия увеличивается. Равная нормализованная конфигурация сохраняет ревизию.
         UUID, repo_url и hostname неизменяемы.
+        Удаляемым и удалённым проектам изменить конфигурацию нельзя.
         У старых проектов с ревизией 0 hostname устанавливается при первом обновлении.
         Обновление не создаёт сборок и не меняет состояния или снимки существующих сборок.
         Новая конфигурация используется при следующем изменении SHA ветки openpage.
@@ -142,7 +202,7 @@ paths:
       tags: [Наблюдения за исходниками]
       operationId: listWatcherProjects
       summary: Получить активные проекты
-      description: Возвращает проекты с enabled=true в порядке UUID. Если активных проектов нет, возвращает пустой массив.
+      description: Возвращает включённые проекты, для которых удаление ещё не запрошено, в порядке UUID. Пустая выборка возвращается как [].
       security:
         - WatcherBearer: []
       responses:
@@ -349,6 +409,7 @@ paths:
         Для succeeded также нужны PipelineRun и корректный digest каждого сервиса
         из снимка. Для failed допускаются частичные digest. Новые записи после
         терминального статуса запрещены; точные повторы принимаются.
+        Начатая сборка удаляемого проекта может завершиться успешно и не создаёт доставку.
       security:
         - CIBearer: []
       parameters:
@@ -464,6 +525,8 @@ paths:
         Если is_current=false или project_enabled=false, можно сообщить результат
         уже начатой операции. Новую операцию для такой доставки запускать нельзя. published означает
         успешную публикацию манифестов в GitOps.
+        Запрос удаления проекта делает его доставки неактуальными. Подтверждённый итог
+        начатой попытки сохраняется по тем же правилам.
       security:
         - SchedulerBearer: []
       parameters:
@@ -517,6 +580,77 @@ paths:
           $ref: '#/components/responses/DatabaseError'
         '503':
           $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/scheduler/deletions:
+    get:
+      tags: [Удаление проектов]
+      operationId: listProjectDeletions
+      summary: Получить проекты, готовые к очистке
+      description: >
+        Возвращает проекты в deleting, у которых нет running-сборок и
+        publishing-доставок. Порядок выдачи определяется requested_at и UUID.
+        Чтение списка не резервирует работу.
+      security:
+        - SchedulerBearer: []
+      responses:
+        '200':
+          description: Проекты, готовые к следующему шагу очистки. При отсутствии проектов возвращается [].
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectDeletion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/scheduler/deletions/{id}:
+    patch:
+      tags: [Удаление проектов]
+      operationId: recordProjectCleanupStep
+      summary: Подтвердить шаг очистки
+      description: >
+        Подтвердите удаление ресурса или проверку его отсутствия. Шаги идут в порядке
+        gitops, argocd, namespace, ghcr. Повтор завершённого шага возвращает текущее
+        состояние без изменений и доступен после завершения очистки. Подтверждение
+        ghcr атомарно переводит проект в deleted. API хранит отметки Scheduler.
+      security:
+        - SchedulerBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [step]
+              properties:
+                step:
+                  $ref: '#/components/schemas/ProjectCleanupStep'
+            example: {step: gitops}
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectDeletionState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '409':
+          description: Проект ещё не готов к очистке или нарушен порядок шагов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
 components:
   parameters:
     ID:
@@ -565,6 +699,39 @@ components:
       type: integer
       format: int64
       minimum: 0
+    ProjectCleanupStep:
+      type: string
+      enum: [gitops, argocd, namespace, ghcr]
+      description: Шаги подтверждают очистку каталога GitOps, Application Argo CD, namespace с ресурсами хранения и пакетов GHCR соответственно.
+    ProjectDeletion:
+      type: object
+      additionalProperties: false
+      required: [id, status, ready, completed_steps, requested_at, updated_at, completed_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        status:
+          type: string
+          enum: [active, deleting, deleted]
+        ready:
+          type: boolean
+          description: true после запроса удаления и завершения всех начатых операций, пока остаются шаги очистки.
+        completed_steps:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/ProjectCleanupStep'
+        requested_at:
+          type: [string, 'null']
+          format: date-time
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+          description: Время запроса удаления или последнего подтверждённого шага.
+        completed_at:
+          type: [string, 'null']
+          format: date-time
     ProjectState:
       type: object
       additionalProperties: false
@@ -855,7 +1022,7 @@ components:
           format: date-time
         is_current:
           type: boolean
-          description: observed_revision сборки совпадает с текущей observed_revision проекта.
+          description: observed_revision сборки совпадает с текущей observed_revision проекта, и удаление проекта ещё не запрошено.
         project_enabled:
           type: boolean
     DeliveryPatch:
@@ -926,6 +1093,12 @@ components:
         error:
           type: string
   responses:
+    ProjectDeletionState:
+      description: Текущее состояние удаления проекта.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProjectDeletion'
     ConfiguredProjectState:
       description: Текущее состояние проекта с нормализованной конфигурацией.
       content:

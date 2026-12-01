@@ -23,6 +23,7 @@ type gitOps interface {
 type scheduler struct {
 	engine, django            *apiClient
 	writer                    gitOps
+	cleanup                   cleanupWorker
 	chart, stateDir           string
 	renderTimeout, gitTimeout time.Duration
 	exclusiveProjectPaths     bool
@@ -30,8 +31,20 @@ type scheduler struct {
 }
 
 func (s scheduler) run(ctx context.Context, interval time.Duration) {
+	if s.cleanup != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.poll(ctx, interval, s.reconcileDeletions)
+		}()
+		defer func() { <-done }()
+	}
+	s.poll(ctx, interval, s.reconcile)
+}
+
+func (s scheduler) poll(ctx context.Context, interval time.Duration, reconcile func(context.Context) error) {
 	for ctx.Err() == nil {
-		if err := s.reconcile(ctx); err != nil && ctx.Err() == nil {
+		if err := reconcile(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Warn("scheduler will retry", "error", err)
 		}
 		timer := time.NewTimer(interval)
@@ -276,13 +289,17 @@ func (s scheduler) loadAttempt(d delivery) ([]generator.Manifest, error) {
 }
 
 func (s scheduler) saveAttempt(d delivery, manifests []generator.Manifest) error {
-	f, err := os.CreateTemp(s.stateDir, ".attempt-")
+	return saveState(s.stateDir, attemptFile, savedAttempt{d.ID, d.Attempts, d.AttemptID, manifests})
+}
+
+func saveState(dir, name string, value any) error {
+	f, err := os.CreateTemp(dir, ".state-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err := json.NewEncoder(f).Encode(savedAttempt{d.ID, d.Attempts, d.AttemptID, manifests}); err != nil {
+	if err := json.NewEncoder(f).Encode(value); err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -291,10 +308,10 @@ func (s scheduler) saveAttempt(d delivery, manifests []generator.Manifest) error
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), filepath.Join(s.stateDir, attemptFile)); err != nil {
+	if err := os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	directory, err := os.Open(s.stateDir)
+	directory, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

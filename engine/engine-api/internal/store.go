@@ -19,6 +19,7 @@ type project struct {
 	ObservedSHA      *string `json:"observed_sha"`
 	ObservedRevision int64   `json:"observed_revision"`
 	Enabled          bool    `json:"-"`
+	lifecycle        string
 }
 
 type configuredProject struct {
@@ -59,7 +60,7 @@ type observation struct {
 	SHA              string  `json:"sha"`
 }
 
-const projectColumns = "id, repo_url, observed_sha, observed_revision, enabled"
+const projectColumns = "id, repo_url, observed_sha, observed_revision, enabled, lifecycle"
 const configuredColumns = projectColumns + ", config, config_revision"
 
 func registerProject(ctx context.Context, db *sql.DB, id, repoURL string, enabled bool, config *projectConfig) (configuredProject, bool, error) {
@@ -77,7 +78,8 @@ func registerProject(ctx context.Context, db *sql.DB, id, repoURL string, enable
 
 	// После конкурентной вставки новый SQL-запрос увидит зафиксированную строку.
 	p, err = readConfiguredProject(db.QueryRowContext(ctx, "SELECT "+configuredColumns+`
-		FROM projects WHERE id = $1 AND repo_url = $2 AND enabled = $3 AND config = $4::jsonb`,
+		FROM projects WHERE id = $1 AND lifecycle = 'active'
+		    AND repo_url = $2 AND enabled = $3 AND config = $4::jsonb`,
 		id, repoURL, enabled, string(data)))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errConflict
@@ -88,7 +90,7 @@ func registerProject(ctx context.Context, db *sql.DB, id, repoURL string, enable
 func readConfiguredProject(row *sql.Row) (configuredProject, error) {
 	var p configuredProject
 	var config []byte
-	err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision, &p.Enabled, &config, &p.ConfigRevision)
+	err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision, &p.Enabled, &p.lifecycle, &config, &p.ConfigRevision)
 	p.Config = config
 	return p, err
 }
@@ -107,7 +109,7 @@ func updateProjectConfig(ctx context.Context, db *sql.DB, id string, previousRev
 	if err != nil {
 		return p, err
 	}
-	if previousRevision != p.ConfigRevision {
+	if p.lifecycle != "active" || previousRevision != p.ConfigRevision {
 		return p, errConflict
 	}
 	if p.Config != nil {
@@ -138,13 +140,14 @@ func updateProjectConfig(ctx context.Context, db *sql.DB, id string, previousRev
 
 func readProject(row *sql.Row) (project, error) {
 	var p project
-	err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision, &p.Enabled)
+	err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision, &p.Enabled, &p.lifecycle)
 	return p, err
 }
 
 func watcherProjects(ctx context.Context, db *sql.DB) ([]project, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, repo_url, observed_sha, observed_revision FROM projects WHERE enabled ORDER BY id`)
+		SELECT id, repo_url, observed_sha, observed_revision
+		FROM projects WHERE enabled AND lifecycle = 'active' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +178,7 @@ func recordObservation(ctx context.Context, db *sql.DB, id string, input observa
 	if err != nil {
 		return p, err
 	}
-	if !p.Enabled {
+	if !p.Enabled || p.lifecycle != "active" {
 		return p, errConflict
 	}
 

@@ -52,7 +52,7 @@ const deliverySelect = `
 	SELECT d.id, d.build_id, b.project_id, e.sha, e.observed_revision, b.config_revision,
 	       b.config_snapshot, b.image_digests, d.status, d.attempts, d.attempt_id, d.last_error,
 	       d.next_attempt_at, d.created_at, d.updated_at, d.published_at,
-	       e.observed_revision = p.observed_revision, p.enabled,
+	       e.observed_revision = p.observed_revision AND p.lifecycle = 'active', p.enabled,
 	       d.next_attempt_at <= statement_timestamp()
 	FROM deliveries d JOIN builds b ON b.id = d.build_id
 	JOIN projects p ON p.id = b.project_id JOIN source_events e ON e.id = b.source_event_id`
@@ -121,7 +121,8 @@ func (input *deliveryPatch) validate() error {
 func listDeliveries(ctx context.Context, db *sql.DB) ([]delivery, error) {
 	rows, err := db.QueryContext(ctx, deliverySelect+`
 		WHERE d.status = 'publishing'
-		   OR (d.status = 'pending' AND p.enabled AND e.observed_revision = p.observed_revision
+		   OR (d.status = 'pending' AND p.enabled AND p.lifecycle = 'active'
+		       AND e.observed_revision = p.observed_revision
 		       AND d.next_attempt_at <= statement_timestamp())
 		ORDER BY (d.status = 'publishing') DESC, d.next_attempt_at, d.created_at, d.id`)
 	if err != nil {

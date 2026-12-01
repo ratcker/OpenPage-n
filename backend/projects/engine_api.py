@@ -12,6 +12,7 @@ from .validators import DNS_NAME, SOURCE_SHA
 
 MAX_RESPONSE_BYTES = 128 * 1024
 BUILD_STATUSES = ("pending", "running", "succeeded", "failed", "superseded")
+DELETION_STATUSES = ("active", "deleting", "deleted")
 
 
 class EngineAPIError(RuntimeError):
@@ -86,8 +87,9 @@ def _request(method, path, statuses, body=None):
                 headers=headers,
             )
             with http.getresponse() as response:
-                if response.status not in statuses:
-                    raise EngineAPIError(f"Engine API вернул HTTP {response.status}.")
+                http_status = response.status
+                if http_status not in statuses:
+                    raise EngineAPIError(f"Engine API вернул HTTP {http_status}.")
                 data = response.read(MAX_RESPONSE_BYTES + 1)
     except TimeoutError:
         raise EngineAPIError("Истекло время ожидания Engine API.") from None
@@ -100,12 +102,12 @@ def _request(method, path, statuses, body=None):
         result = None
     if not isinstance(result, dict):
         raise EngineAPIError("Engine API вернул некорректный ответ.")
-    return result
+    return http_status, result
 
 
 def send_registration(project, body):
     try:
-        result = _request("POST", "/internal/v1/projects", (200, 201), body)
+        _, result = _request("POST", "/internal/v1/projects", (200, 201), body)
     except EngineAPIError as error:
         raise EngineRegistrationError(str(error)) from None
     revision = result.get("config_revision")
@@ -122,7 +124,7 @@ def send_registration(project, body):
 
 
 def get_project_state(project_id):
-    result = _request("GET", f"/internal/v1/projects/{project_id}/state", (200,))
+    _, result = _request("GET", f"/internal/v1/projects/{project_id}/state", (200,))
     source_sha = result.get("source_sha")
     observed_revision = result.get("observed_revision")
     config_revision = result.get("config_revision")
@@ -148,3 +150,24 @@ def get_project_state(project_id):
     ):
         raise EngineAPIError("Engine API вернул некорректное состояние проекта.")
     return result
+
+
+def _project_deletion_status(project_id, result, statuses):
+    status = result.get("status")
+    if result.get("id") != str(project_id) or status not in statuses:
+        raise EngineAPIError("Engine API вернул некорректное состояние удаления.")
+    return status
+
+
+def delete_project(project_id):
+    http_status, result = _request(
+        "DELETE", f"/internal/v1/projects/{project_id}", (200, 202)
+    )
+    return _project_deletion_status(
+        project_id, result, ("deleting",) if http_status == 202 else ("deleted",)
+    )
+
+
+def get_project_deletion(project_id):
+    _, result = _request("GET", f"/internal/v1/projects/{project_id}/deletion", (200,))
+    return _project_deletion_status(project_id, result, DELETION_STATUSES)

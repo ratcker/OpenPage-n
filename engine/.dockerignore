@@ -29,3 +29,5 @@
 **/.engine-secrets
 **/target
 **/*_test.go
+!migrations/
+!migrations/**

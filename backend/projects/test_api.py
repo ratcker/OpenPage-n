@@ -19,6 +19,7 @@ PROJECT_FIELDS = {
     "subdomain",
     "domain",
     "registration_status",
+    "deletion_status",
     "build_status",
 }
 
@@ -74,6 +75,7 @@ class ProjectAPITests(APITestCase):
                     "subdomain": "пример",
                     "domain": "xn--e1afmkfd.xn--e1afmkfd.xn--p1ai",
                     "registration_status": "pending",
+                    "deletion_status": "active",
                     "build_status": "succeeded",
                 }
             ],
@@ -125,6 +127,7 @@ class ProjectAPITests(APITestCase):
         self.assertEqual(set(response.json()), PROJECT_FIELDS)
         self.assertEqual(response.json()["id"], str(project.pk))
         self.assertEqual(response.json()["registration_status"], "registered")
+        self.assertEqual(response.json()["deletion_status"], "active")
         self.assertEqual(response.json()["build_status"], "pending")
         self.assertEqual(
             seal.call_args_list[0].args, (project.pk, "runtime-secrets", "open-value")
@@ -183,6 +186,46 @@ class ProjectAPITests(APITestCase):
                 response = self.post()
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["code"], code)
+
+    @patch(
+        "projects.serializers.get_project_state",
+        return_value={"build_status": "pending"},
+    )
+    @patch("projects.services.send_registration", return_value=1)
+    @patch("projects.services.get_project_deletion")
+    def test_list_refreshes_deletion_and_allows_another_project_after_cleanup(
+        self, deletion, send, get_state
+    ):
+        project = self.create_project(
+            registration_status="registered", deletion_status="deleting"
+        )
+        deletion.side_effect = EngineAPIError("Таймаут")
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["deletion_status"], "deleting")
+        self.assertEqual(response.json()[0]["registration_status"], "registered")
+        self.assertIsNone(response.json()[0]["build_status"])
+        self.assertEqual(
+            self.post(subdomain="new-project").json()["code"], "project_limit"
+        )
+        send.assert_not_called()
+        get_state.assert_not_called()
+
+        deletion.side_effect = None
+        deletion.return_value = "deleted"
+        self.assertEqual(
+            self.client.get(self.url).json()[0]["deletion_status"], "deleted"
+        )
+        project.refresh_from_db()
+        self.assertEqual(project.deletion_status, "deleted")
+        latest = self.client.get(self.url)
+        self.assertEqual(latest.json()[0]["id"], str(project.pk))
+        self.assertEqual(deletion.call_count, 2)
+
+        response = self.post(subdomain="new-project")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.client.get(self.url).json(), [response.json()])
+        self.assertEqual(Project.objects.filter(owner=self.owner).count(), 2)
 
     @patch(
         "projects.serializers.get_project_state", side_effect=EngineAPIError("Таймаут")
@@ -246,3 +289,6 @@ class ProjectSchemaTests(SimpleTestCase):
             config["properties"]["secrets"]["additionalProperties"], {"type": "string"}
         )
         self.assertEqual(set(components["Project"]["properties"]), PROJECT_FIELDS)
+        self.assertEqual(
+            components["DeletionStatusEnum"]["enum"], ["active", "deleting", "deleted"]
+        )

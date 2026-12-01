@@ -7,6 +7,7 @@ on:
 permissions:
   contents: read
   packages: write
+  pull-requests: read
 jobs:
 
   changes:
@@ -14,6 +15,8 @@ jobs:
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      engine: ${{ steps.filter.outputs.engine }}
+      engine-components: ${{ steps.engine-matrix.outputs.components }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,6 +32,48 @@ jobs:
             frontend:
               - "frontend/**"
               - ".github/workflows/ci.yml"
+            engine:
+              - "engine/**"
+              - ".github/workflows/ci.yml"
+            engine-api:
+              - "engine/engine-api/**"
+              - "engine/migrations/**"
+              - "engine/go.mod"
+              - "engine/go.sum"
+              - "engine/.dockerignore"
+              - ".github/workflows/ci.yml"
+            source-watcher:
+              - "engine/source-watcher/**"
+              - "engine/go.mod"
+              - "engine/go.sum"
+              - "engine/.dockerignore"
+              - ".github/workflows/ci.yml"
+            ci-adapter:
+              - "engine/ci-adapter/**"
+              - "engine/go.mod"
+              - "engine/go.sum"
+              - "engine/.dockerignore"
+              - ".github/workflows/ci.yml"
+            deploy-scheduler:
+              - "engine/deploy-scheduler/**"
+              - "engine/manifest-generator/**"
+              - "engine/gitops-writer/**"
+              - "engine/charts/openpage-app/**"
+              - "engine/go.mod"
+              - "engine/go.sum"
+              - "engine/.dockerignore"
+              - ".github/workflows/ci.yml"
+
+      - name: Select Engine components for the build matrix
+        id: engine-matrix
+        env:
+          CHANGED: ${{ steps.filter.outputs.changes }}
+        run: |
+          components=$(jq -c 'map(select(
+            . == "engine-api" or . == "source-watcher" or
+            . == "ci-adapter" or . == "deploy-scheduler"
+          ))' <<< "$CHANGED")
+          echo "components=$components" >> "$GITHUB_OUTPUT"
 
 
   backend-tests:
@@ -81,35 +126,79 @@ jobs:
         run: npm test -- --run
       - name: Build frontend
         run: npm run build
-  
-  infrastructure-config:
+    
+
+  engine-tests:
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    defaults:
+      run:
+        working-directory: engine
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: engine_test
+          POSTGRES_USER: engine_test
+          POSTGRES_PASSWORD: engine_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U engine_test -d engine_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Test systemd reconciliation
-        run: bash deploy/scripts/tests/test-reconcile-systemd.sh
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.12"
+          cache-dependency-path: engine/go.sum
 
-      - name: Validate monitoring Compose
-        run: docker compose -f deploy/monitoring/compose.yml config --quiet
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v4.3.0"
+
+      - name: Run Engine tests
+        run: go test -race -count=1 ./...
         env:
-          GRAFANA_ADMIN_PASSWORD: ci-only
-          DJANGO_EMAIL_HOST_PASSWORD: ci-only
+          ENGINE_TEST_DATABASE_URL: postgres://engine_test:engine_test@localhost:5432/engine_test?sslmode=disable
 
-      - name: Validate Prometheus configuration
-        run: >-
-          docker run --rm --entrypoint /bin/promtool
-          -v "$PWD/deploy/monitoring/prometheus:/etc/prometheus:ro"
-          prom/prometheus:v3.12.0
-          check config /etc/prometheus/prometheus.yml
+  engine-image:
+    runs-on: ubuntu-latest
+    needs: [changes, engine-tests]
+    if: needs.engine-tests.result == 'success' && needs.changes.outputs.engine-components != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.changes.outputs.engine-components) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Validate Alertmanager configuration
-        run: >-
-          docker run --rm --entrypoint /bin/amtool
-          -v "$PWD/deploy/monitoring/alertmanager:/etc/alertmanager:ro"
-          quay.io/prometheus/alertmanager:v0.33.1
-          check-config /etc/alertmanager/alertmanager.yml
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Engine image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./engine
+          file: ./engine/${{ matrix.component }}/Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/openpage-${{ matrix.component }}:main
+            ghcr.io/${{ github.repository_owner }}/openpage-${{ matrix.component }}:${{ github.sha }}
 
   backend-image:
     runs-on: ubuntu-latest

@@ -7,7 +7,7 @@ import useProjects from './useProjects.js';
 export default function ProjectCreatePage() {
   const { projects, loading, error, reload } = useProjects();
 
-  if (projects?.length) {
+  if (projects?.some((project) => project.deletion_status !== 'deleted')) {
     return <Navigate to="/projects" replace state={{ notice: 'limit' }} />;
   }
 

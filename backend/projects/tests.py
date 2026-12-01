@@ -6,6 +6,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 
 from .models import Project
@@ -42,6 +43,7 @@ class ProjectTests(TestCase):
             project.registration_status, Project.RegistrationStatus.PENDING
         )
         self.assertEqual(project.config_revision, 1)
+        self.assertEqual(project.deletion_status, Project.DeletionStatus.ACTIVE)
         self.assertTrue(project.enabled)
         self.assertEqual(self.owner.projects.get(), project)
 
@@ -144,16 +146,29 @@ class ProjectTests(TestCase):
         for changes in (
             {"config_revision": 0},
             {"registration_status": "unknown"},
+            {"deletion_status": "unknown"},
+            {"owner": None},
             {"config": {"hostname": "demo.example.org"}},
         ):
             with self.subTest(changes=changes):
                 with self.assertRaises(IntegrityError), transaction.atomic():
                     self.project(**changes).save()
 
-    def test_project_is_deleted_with_owner(self):
+    def test_owner_deletion_requires_cleaned_infrastructure_and_keeps_project(self):
         project = self.project()
         project.save()
+        archived = self.project(subdomain="archived", deletion_status="deleted")
+        archived.save()
+        owner_id = self.owner.pk
+        for state in ("active", "deleting"):
+            with self.subTest(state=state):
+                Project.objects.filter(pk=project.pk).update(deletion_status=state)
+                with self.assertRaises(ProtectedError):
+                    get_user_model().objects.filter(pk=owner_id).delete()
+                archived.refresh_from_db()
+                self.assertEqual(archived.owner_id, owner_id)
 
+        Project.objects.filter(pk=project.pk).update(deletion_status="deleted")
         self.owner.delete()
 
-        self.assertFalse(Project.objects.filter(pk=project.pk).exists())
+        self.assertEqual(Project.objects.filter(owner=None).count(), 2)

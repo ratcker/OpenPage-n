@@ -72,6 +72,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             "subdomain",
             "domain",
             "registration_status",
+            "deletion_status",
             "build_status",
         )
         read_only_fields = fields
@@ -89,7 +90,10 @@ class ProjectSerializer(serializers.ModelSerializer):
         serializers.ChoiceField(choices=BUILD_STATUSES, allow_null=True)
     )
     def get_build_status(self, project):
-        if self.context.get("skip_engine"):
+        if (
+            self.context.get("skip_engine")
+            or project.deletion_status != Project.DeletionStatus.ACTIVE
+        ):
             return None
         try:
             return get_project_state(project.pk).get("build_status")

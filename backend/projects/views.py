@@ -2,6 +2,7 @@ import json
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import NON_FIELD_ERRORS
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.http import JsonResponse
@@ -19,7 +20,7 @@ from rest_framework.views import APIView
 
 from accounts.serializers import DetailResponseSerializer
 
-from .engine_api import EngineRegistrationError
+from .engine_api import EngineAPIError, EngineRegistrationError
 from .models import DeploymentApproval, Project
 from .sealing import SecretEncryptionError
 from .serializers import (
@@ -28,7 +29,7 @@ from .serializers import (
     ProjectRegistrationErrorSerializer,
     ProjectSerializer,
 )
-from .services import register_project
+from .services import refresh_project_deletion, register_project
 from .validators import SOURCE_SHA, is_sealed_secret
 
 PROJECT_CONFLICTS = {
@@ -60,15 +61,28 @@ class ProjectListView(APIView):
         operation_id="projects_list",
         summary="Получить свои проекты",
         description=(
-            "Возвращает массив из нуля или одного проекта. "
-            "build_status равен null, если сборки ещё нет или Engine недоступен. "
+            "Возвращает текущий проект или последний удалённый, если текущего нет. "
+            "build_status равен null во время и после удаления, если сборки ещё нет или Engine недоступен. "
             "domain равен null, если базовый домен Django не настроен корректно."
         ),
         responses={200: ProjectSerializer(many=True), 401: DetailResponseSerializer},
     )
     def get(self, request):
         projects = Project.objects.filter(owner=request.user)
-        return Response(ProjectSerializer(projects, many=True).data)
+        project = projects.exclude(
+            deletion_status=Project.DeletionStatus.DELETED
+        ).first()
+        if project is None:
+            project = projects.order_by("-updated_at", "-pk").first()
+        if (
+            project is not None
+            and project.deletion_status == Project.DeletionStatus.DELETING
+        ):
+            try:
+                refresh_project_deletion(project)
+            except EngineAPIError:
+                pass
+        return Response(ProjectSerializer([project] if project else [], many=True).data)
 
     @extend_schema(
         operation_id="projects_create",
@@ -107,14 +121,20 @@ class ProjectListView(APIView):
             project = register_project(owner=request.user, **serializer.validated_data)
         except DjangoValidationError as error:
             errors = getattr(error, "error_dict", {})
-            for field in PROJECT_CONFLICTS:
-                if any(issue.code == "unique" for issue in errors.get(field, ())):
-                    return _project_conflict(field)
+            if any(
+                issue.code == "project_limit"
+                for issue in errors.get(NON_FIELD_ERRORS, ())
+            ):
+                return _project_conflict("owner")
+            if any(issue.code == "unique" for issue in errors.get("subdomain", ())):
+                return _project_conflict("subdomain")
             detail = error.message_dict if errors else {"config": error.messages}
             raise ValidationError(detail) from None
         except IntegrityError:
             # Конкурентный запрос мог занять владельца или поддомен после проверки модели.
-            if projects.exists():
+            if projects.exclude(
+                deletion_status=Project.DeletionStatus.DELETED
+            ).exists():
                 return _project_conflict("owner")
             if Project.objects.filter(
                 subdomain=serializer.validated_data["subdomain"]
@@ -193,6 +213,7 @@ def authorize_deployment(request):
         .filter(
             project_id=project_id,
             project__enabled=True,
+            project__deletion_status=Project.DeletionStatus.ACTIVE,
             source_sha=sha,
             config_revision=revision,
         )

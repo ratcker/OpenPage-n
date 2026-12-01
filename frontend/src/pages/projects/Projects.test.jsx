@@ -15,6 +15,7 @@ const project = {
   subdomain: 'пример',
   domain: 'xn--e1afmkfd.xn--e1afmkfd.xn--p1ai',
   registration_status: 'registered',
+  deletion_status: 'active',
   build_status: 'pending',
 };
 
@@ -117,6 +118,60 @@ describe('Мои проекты', () => {
     await act(async () => vi.advanceTimersByTimeAsync(15000));
     expect(screen.getByText('Выполняется')).toBeInTheDocument();
     expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('отслеживает удаление, скрывает сборку и открывает форму после завершения', async () => {
+    vi.useFakeTimers();
+    const deleting = { ...project, deletion_status: 'deleting', build_status: 'succeeded' };
+    const deleted = { ...project, deletion_status: 'deleted', build_status: 'running' };
+    const get = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse([project])))
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse([deleting])))
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse([deleting])))
+      .mockImplementation(() => Promise.resolve(jsonResponse([deleted])));
+    mockProjects(get);
+    await act(async () => renderPage());
+    expect(screen.getByText('В очереди')).toBeInTheDocument();
+
+    await act(async () => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText('Проект удаляется')).toBeInTheDocument();
+    expect(screen.queryByText('Сборка')).not.toBeInTheDocument();
+    expect(screen.queryByText('Сборка успешна')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Создать проект' })).not.toBeInTheDocument();
+
+    await act(async () => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText('Проект удаляется')).toBeInTheDocument();
+
+    await act(async () => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText('Проект удалён')).toBeInTheDocument();
+    expect(screen.queryByText('Сборка')).not.toBeInTheDocument();
+    expect(screen.queryByText('Выполняется')).not.toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(get).toHaveBeenCalledTimes(4);
+
+    await act(async () => fireEvent.click(screen.getByRole('link', { name: 'Создать проект' })));
+    expect(screen.getByRole('form', { name: 'Создание проекта' })).toBeInTheDocument();
+  });
+
+  it('продолжает проверять удаление после временных ошибок', async () => {
+    vi.useFakeTimers();
+    const get = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse([{ ...project, deletion_status: 'deleting' }])))
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse({}, 503)))
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse({}, 503)))
+      .mockImplementationOnce(() => Promise.resolve(jsonResponse([{ ...project, deletion_status: 'deleted' }])));
+    mockProjects(get);
+    await act(async () => renderPage());
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await act(async () => vi.advanceTimersByTimeAsync(15000));
+      expect(screen.getByRole('alert')).toHaveTextContent('Не удалось обновить статус');
+      expect(screen.getByText('Проект удаляется')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Создать проект' })).not.toBeInTheDocument();
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText('Проект удалён')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('показывает ошибку загрузки и позволяет повторить запрос', async () => {
@@ -274,11 +329,18 @@ describe('Создание проекта', () => {
     expect(screen.getByRole('button', { name: 'Создать проект' })).toBeEnabled();
   });
 
-  it('перенаправляет прямой переход к созданию при заполненном лимите', async () => {
-    mockProjects(() => Promise.resolve(jsonResponse([project])));
+  it.each(['active', 'deleting'])('блокирует прямой переход к форме в состоянии %s', async (deletionStatus) => {
+    mockProjects(() => Promise.resolve(jsonResponse([{ ...project, deletion_status: deletionStatus }])));
     renderPage('/projects/new');
     expect(await screen.findByText('У вас уже есть проект. На аккаунт доступен один проект.')).toBeInTheDocument();
     expect(screen.queryByRole('form', { name: 'Создание проекта' })).not.toBeInTheDocument();
+  });
+
+  it('открывает форму по прямой ссылке после удаления проекта', async () => {
+    mockProjects(() => Promise.resolve(jsonResponse([{ ...project, deletion_status: 'deleted' }])));
+    renderPage('/projects/new');
+    expect(await screen.findByRole('form', { name: 'Создание проекта' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Создать проект' })).toBeEnabled();
   });
 
   it('возвращает в список при конфликте лимита во время отправки', async () => {

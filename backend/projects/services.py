@@ -6,7 +6,10 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from .engine_api import (
+    EngineAPIError,
     EngineRegistrationError,
+    delete_project,
+    get_project_deletion,
     project_hostname,
     registration_body,
     send_registration,
@@ -43,7 +46,9 @@ def register_project(*, owner, name, repo_url, subdomain, config, enabled=True):
 def retry_registration(project_id):
     try:
         with transaction.atomic(durable=True):
-            project = Project.objects.select_for_update().get(pk=project_id)
+            project = Project.objects.select_for_update().get(
+                pk=project_id, deletion_status=Project.DeletionStatus.ACTIVE
+            )
             project.full_clean()
             body = registration_body(project, project_hostname(project.subdomain))
             if ensure_postgresql_password(project):
@@ -85,3 +90,39 @@ def mark_registration_failed(project_id):
     ).update(
         registration_status=Project.RegistrationStatus.FAILED, updated_at=timezone.now()
     )
+
+
+def request_project_deletion(project):
+    if project.deletion_status == Project.DeletionStatus.DELETED:
+        return project.deletion_status
+    try:
+        status = delete_project(project.pk)
+    except EngineAPIError:
+        status = refresh_project_deletion(project)
+        if status == Project.DeletionStatus.ACTIVE:
+            raise
+        return status
+    return _save_project_deletion(project, status)
+
+
+def refresh_project_deletion(project):
+    if project.deletion_status == Project.DeletionStatus.DELETED:
+        return project.deletion_status
+    return _save_project_deletion(project, get_project_deletion(project.pk))
+
+
+def _save_project_deletion(project, status):
+    previous = {
+        Project.DeletionStatus.DELETING: (Project.DeletionStatus.ACTIVE,),
+        Project.DeletionStatus.DELETED: (
+            Project.DeletionStatus.ACTIVE,
+            Project.DeletionStatus.DELETING,
+        ),
+    }.get(status)
+    if previous:
+        # Запоздавший ответ Engine не должен отменять уже подтверждённое удаление.
+        Project.objects.filter(pk=project.pk, deletion_status__in=previous).update(
+            deletion_status=status, enabled=False, updated_at=timezone.now()
+        )
+    project.refresh_from_db(fields=("deletion_status", "enabled"))
+    return project.deletion_status

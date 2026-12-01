@@ -124,7 +124,7 @@ func claimBuild(ctx context.Context, db *sql.DB) (claimedBuild, error) {
 		    SELECT b.id, p.repo_url, e.sha
 		    FROM builds b JOIN projects p ON p.id = b.project_id
 		    JOIN source_events e ON e.id = b.source_event_id AND e.project_id = p.id
-		    WHERE b.status = 'pending' AND p.enabled
+		    WHERE b.status = 'pending' AND p.enabled AND p.lifecycle = 'active'
 		          AND e.observed_revision = p.observed_revision AND e.sha = p.observed_sha
 		          AND NOT EXISTS (SELECT 1 FROM builds WHERE status = 'running')
 		    ORDER BY b.created_at, b.id
@@ -362,7 +362,7 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 			       CASE WHEN e.observed_revision = p.observed_revision THEN 'pending' ELSE 'superseded' END
 			FROM builds b JOIN projects p ON p.id = b.project_id
 			JOIN source_events e ON e.id = b.source_event_id
-			WHERE b.id = $1`, id); err != nil {
+			WHERE b.id = $1 AND p.lifecycle = 'active'`, id); err != nil {
 			return build, err
 		}
 	}

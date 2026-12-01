@@ -107,7 +107,7 @@ func (w *Writer) clone(ctx context.Context) error {
 	return os.Rename(dir, w.config.LocalPath)
 }
 
-func (w *Writer) publish(ctx context.Context, projectID string) error {
+func (w *Writer) publish(ctx context.Context, projectID, message string) error {
 	repo := w.config.LocalPath
 	path := "projects/" + projectID
 	if _, err := w.git(ctx, repo, "add", "-A", "--", path); err != nil {
@@ -121,7 +121,7 @@ func (w *Writer) publish(ctx context.Context, projectID string) error {
 			return err
 		}
 	}
-	if _, err := w.git(ctx, repo, "commit", "--no-gpg-sign", "-m", "Update project "+projectID, "--", path); err != nil {
+	if _, err := w.git(ctx, repo, "commit", "--no-gpg-sign", "-m", message, "--", path); err != nil {
 		return err
 	}
 	_, err := w.git(ctx, repo, "push", "--no-follow-tags", "--recurse-submodules=no",

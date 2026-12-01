@@ -33,6 +33,8 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken
 	a := api{db: db}
 	mux := http.NewServeMux()
 	mux.Handle("POST /internal/v1/projects", serviceAuth(platformToken, a.createProject))
+	mux.Handle("DELETE /internal/v1/projects/{id}", serviceAuth(platformToken, a.deleteProject))
+	mux.Handle("GET /internal/v1/projects/{id}/deletion", serviceAuth(platformToken, a.projectDeletion))
 	mux.Handle("GET /internal/v1/projects/{id}/state", serviceAuth(platformToken, a.projectState))
 	mux.Handle("PUT /internal/v1/projects/{id}/config", serviceAuth(platformToken, a.configureProject))
 	mux.Handle("GET /internal/v1/watcher/projects", serviceAuth(watcherToken, a.listProjects))
@@ -42,6 +44,8 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken
 	mux.Handle("PATCH /internal/v1/ci/builds/{id}", serviceAuth(ciToken, a.patchBuild))
 	mux.Handle("GET /internal/v1/scheduler/deliveries", serviceAuth(schedulerToken, a.schedulerDeliveries))
 	mux.Handle("PATCH /internal/v1/scheduler/deliveries/{id}", serviceAuth(schedulerToken, a.patchDelivery))
+	mux.Handle("GET /internal/v1/scheduler/deletions", serviceAuth(schedulerToken, a.schedulerDeletions))
+	mux.Handle("PATCH /internal/v1/scheduler/deletions/{id}", serviceAuth(schedulerToken, a.patchDeletion))
 	if docsEnabled {
 		registerDocs(mux)
 	}
@@ -192,7 +196,7 @@ func writeResult(w http.ResponseWriter, status int, value any, err error) {
 		writeJSON(w, status, value)
 	case errors.Is(err, errConflict):
 		writeError(w, http.StatusConflict, "project configuration or observed state conflicts")
-	case errors.Is(err, errBuildConflict), errors.Is(err, errDeliveryConflict):
+	case errors.Is(err, errBuildConflict), errors.Is(err, errDeliveryConflict), errors.Is(err, errDeletionConflict):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, errNotFound), errors.Is(err, errBuildNotFound), errors.Is(err, errDeliveryNotFound):
 		writeError(w, http.StatusNotFound, err.Error())

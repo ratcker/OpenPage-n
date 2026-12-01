@@ -2,6 +2,17 @@
 
 {% block object-tools-items %}
   {{ block.super }}
+  {% if can_request_deletion %}
+    <li><a href="{% url 'admin:projects_project_delete_infrastructure' original.pk %}">Удалить проект со всей инфраструктурой</a></li>
+  {% endif %}
+  {% if can_refresh_deletion %}
+    <li>
+      <form method="post" action="{% url 'admin:projects_project_refresh_deletion' original.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="button">Обновить состояние удаления</button>
+      </form>
+    </li>
+  {% endif %}
   {% if approval_token %}
     <li>
       <form method="post" action="{% url 'admin:projects_project_approve_deployment' original.pk %}">
@@ -15,7 +26,7 @@
 
 {% block after_field_sets %}
   {{ block.super }}
-  {% if original %}
+  {% if show_deployment %}
     <fieldset class="module aligned">
       <h2>Развёртывание</h2>
       {% if deployment_state %}

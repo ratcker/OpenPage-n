@@ -18,7 +18,7 @@ func TestSwaggerRoutes(t *testing.T) {
 		markers           []string
 	}{
 		{"/docs", "text/html", []string{"ОпенПейч Engine API", "openpage-docs-header", "/docs/mark.svg", "/docs/swagger-theme.css", "/docs/swagger-ui.css", "/docs/swagger-ui-bundle.js", "/docs/swagger-init.js"}},
-		{"/docs/openapi.yaml", "application/yaml", []string{"openapi: 3.1.0", "title: ОпенПейч Engine API", createPath, listPath, listPath + "/{id}/observations", createPath + "/{id}/config", claimPath, buildsPath + "/running", buildsPath + "/{id}", "pipeline_runs", "pipeline_run_cleanup", "CIBearer", deliveriesPath, deliveriesPath + "/{id}", "SchedulerBearer", "attempt_id"}},
+		{"/docs/openapi.yaml", "application/yaml", []string{"openapi: 3.1.0", "title: ОпенПейч Engine API", createPath, listPath, listPath + "/{id}/observations", createPath + "/{id}/config", claimPath, buildsPath + "/running", buildsPath + "/{id}", "pipeline_runs", "pipeline_run_cleanup", "CIBearer", deliveriesPath, deliveriesPath + "/{id}", "SchedulerBearer", "attempt_id", createPath + "/{id}/deletion", deletionsPath, deletionsPath + "/{id}", "completed_steps"}},
 		{"/docs/swagger-init.js", "text/javascript", []string{"SwaggerUIBundle", "/docs/openapi.yaml", "validatorUrl: null"}},
 		{"/docs/swagger-ui-bundle.js", "text/javascript", []string{"SwaggerUIBundle"}},
 		{"/docs/swagger-ui.css", "text/css", []string{".swagger-ui"}},

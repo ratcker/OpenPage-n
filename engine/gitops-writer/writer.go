@@ -203,7 +203,7 @@ func (w *Writer) writeProject(ctx context.Context, base, projectID string, files
 		return err
 	}
 
-	if err := w.publish(ctx, projectID); err != nil {
+	if err := w.publish(ctx, projectID, "Update project "+projectID); err != nil {
 		// Отмена публикации не должна прерывать восстановление рабочей копии.
 		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()

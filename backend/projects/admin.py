@@ -2,15 +2,20 @@ from django.contrib import admin, messages
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404
-from django.shortcuts import redirect
-from django.urls import path
+from django.shortcuts import get_object_or_404, redirect
+from django.template.response import TemplateResponse
+from django.urls import path, reverse
 from django.utils.decorators import method_decorator
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods, require_POST
 
 from .engine_api import EngineAPIError, EngineRegistrationError, get_project_state
 from .models import DeploymentApproval, Project
 from .sealing import SecretEncryptionError
-from .services import retry_registration
+from .services import (
+    refresh_project_deletion,
+    request_project_deletion,
+    retry_registration,
+)
 from .validators import is_sealed_secret
 
 BUILD_LABELS = {
@@ -35,7 +40,8 @@ def approval_state(project_id, state):
 
 def can_approve(project, state):
     return (
-        project.enabled
+        project.deletion_status == Project.DeletionStatus.ACTIVE
+        and project.enabled
         and state["enabled"]
         and state["build_status"] == "succeeded"
         and (
@@ -48,19 +54,27 @@ def can_approve(project, state):
 @admin.register(Project)
 class ProjectAdmin(admin.ModelAdmin):
     change_form_template = "admin/projects/project/change_form.html"
-    list_display = ("name", "subdomain", "owner", "registration_status", "enabled")
-    list_filter = ("registration_status", "enabled")
+    list_display = (
+        "name",
+        "subdomain",
+        "owner",
+        "registration_status",
+        "deletion_status",
+        "enabled",
+    )
+    list_filter = ("registration_status", "deletion_status", "enabled")
     search_fields = ("name", "subdomain", "owner__email")
     readonly_fields = (
         "id",
         "registration_status",
+        "deletion_status",
         "config_revision",
         "created_at",
         "updated_at",
     )
     raw_id_fields = ("owner",)
     ordering = ("-created_at",)
-    actions = ("retry_engine_registration",)
+    actions = ("retry_engine_registration", "delete_project_infrastructure")
 
     def get_urls(self):
         return [
@@ -69,13 +83,29 @@ class ProjectAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(self.approve_deployment),
                 name="projects_project_approve_deployment",
             ),
+            path(
+                "<uuid:project_id>/delete-infrastructure/",
+                self.admin_site.admin_view(self.confirm_infrastructure_deletion),
+                name="projects_project_delete_infrastructure",
+            ),
+            path(
+                "<uuid:project_id>/refresh-deletion/",
+                self.admin_site.admin_view(self.refresh_deletion),
+                name="projects_project_refresh_deletion",
+            ),
             *super().get_urls(),
         ]
 
     def render_change_form(
         self, request, context, add=False, change=False, form_url="", obj=None
     ):
-        if obj is not None:
+        if obj is not None and obj.deletion_status != Project.DeletionStatus.DELETED:
+            context["can_request_deletion"] = self.has_infrastructure_delete_permission(
+                request, obj
+            )
+            context["can_refresh_deletion"] = self.has_change_permission(request, obj)
+        if obj is not None and obj.deletion_status == Project.DeletionStatus.ACTIVE:
+            context["show_deployment"] = True
             try:
                 state = get_project_state(obj.pk)
             except EngineAPIError:
@@ -144,7 +174,90 @@ class ProjectAdmin(admin.ModelAdmin):
     def get_readonly_fields(self, request, obj=None):
         if obj is None:
             return self.readonly_fields
-        return (*self.readonly_fields, "repo_url", "subdomain", "config", "enabled")
+        fields = (*self.readonly_fields, "repo_url", "subdomain", "config", "enabled")
+        if obj.deletion_status != Project.DeletionStatus.ACTIVE:
+            return (*fields, "owner", "name")
+        return fields
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_infrastructure_delete_permission(self, request, obj=None):
+        return self.has_view_or_change_permission(
+            request, obj
+        ) and request.user.has_perm("projects.delete_project")
+
+    @admin.action(
+        description="Удалить проект со всей инфраструктурой",
+        permissions=["infrastructure_delete"],
+    )
+    def delete_project_infrastructure(self, request, queryset):
+        project_ids = list(queryset.values_list("pk", flat=True)[:2])
+        if len(project_ids) != 1:
+            self.message_user(
+                request, "Выберите один проект для удаления.", messages.ERROR
+            )
+            return None
+        return redirect(
+            f"{self.admin_site.name}:projects_project_delete_infrastructure",
+            project_ids[0],
+        )
+
+    @method_decorator(require_http_methods(("GET", "POST")))
+    def confirm_infrastructure_deletion(self, request, project_id):
+        project = get_object_or_404(self.get_queryset(request), pk=project_id)
+        if not self.has_infrastructure_delete_permission(request, project):
+            raise PermissionDenied
+        change_page = f"{self.admin_site.name}:projects_project_change"
+        if request.method == "POST":
+            if request.POST.get("confirm") != "yes":
+                return redirect(request.path)
+            try:
+                request_project_deletion(project)
+            except EngineAPIError as error:
+                self.message_user(
+                    request,
+                    f"Engine не подтвердил удаление. Обновите состояние или повторите запрос. {error}",
+                    messages.ERROR,
+                )
+            else:
+                self.message_user(
+                    request,
+                    f"Состояние удаления — {project.get_deletion_status_display()}.",
+                )
+            return redirect(change_page, project.pk)
+        if project.deletion_status == Project.DeletionStatus.DELETED:
+            return redirect(change_page, project.pk)
+        return TemplateResponse(
+            request,
+            "admin/projects/project/delete_infrastructure.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Удалить проект со всей инфраструктурой",
+                "original": project,
+                "change_url": reverse(change_page, args=[project.pk]),
+            },
+        )
+
+    @method_decorator(require_POST)
+    def refresh_deletion(self, request, project_id):
+        project = get_object_or_404(self.get_queryset(request), pk=project_id)
+        if not self.has_change_permission(request, project):
+            raise PermissionDenied
+        try:
+            refresh_project_deletion(project)
+        except EngineAPIError as error:
+            self.message_user(
+                request,
+                f"Не удалось обновить состояние удаления. {error}",
+                messages.ERROR,
+            )
+        else:
+            self.message_user(
+                request,
+                f"Состояние удаления — {project.get_deletion_status_display()}.",
+            )
+        return redirect(f"{self.admin_site.name}:projects_project_change", project.pk)
 
     def save_model(self, request, obj, form, change):
         if change:
@@ -168,7 +281,9 @@ class ProjectAdmin(admin.ModelAdmin):
                 )
             except Project.DoesNotExist:
                 self.message_user(
-                    request, f"{project_id} — проект удалён.", messages.ERROR
+                    request,
+                    f"{project_id} — проект удаляется, удалён или не найден.",
+                    messages.ERROR,
                 )
             else:
                 registered += 1

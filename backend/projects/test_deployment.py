@@ -99,8 +99,12 @@ class DeploymentTests(TestCase):
         self.assertEqual(self.authorize().json(), {"allowed": True})
         self.assertEqual(self.authorize(source_sha=NEW_SHA).json(), {"allowed": False})
         self.assertEqual(self.authorize(config_revision=2).json(), {"allowed": False})
+        self.project.deletion_status = Project.DeletionStatus.DELETING
+        self.project.save(update_fields=["deletion_status"])
+        self.assertEqual(self.authorize().json(), {"allowed": False})
+        self.project.deletion_status = Project.DeletionStatus.ACTIVE
         self.project.enabled = False
-        self.project.save(update_fields=["enabled"])
+        self.project.save(update_fields=["deletion_status", "enabled"])
         self.assertEqual(self.authorize().json(), {"allowed": False})
 
     def test_scheduler_returns_only_sealed_postgresql_credentials(self):

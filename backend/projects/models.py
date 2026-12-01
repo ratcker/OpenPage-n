@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.core.validators import RegexValidator
 from django.db import models
+from django.db.models.deletion import SET_NULL, ProtectedError
 
 from .validators import (
     SOURCE_SHA,
@@ -24,17 +25,33 @@ class SubdomainField(models.CharField):
         return value
 
 
+def protect_project_owner(collector, field, projects, using):
+    unfinished = list(projects.exclude(deletion_status=Project.DeletionStatus.DELETED))
+    if unfinished:
+        raise ProtectedError(
+            "У пользователя есть проект с незавершённой очисткой.", unfinished
+        )
+    SET_NULL(collector, field, projects, using)
+
+
 class Project(models.Model):
     class RegistrationStatus(models.TextChoices):
         PENDING = "pending", "Ожидает регистрации"
         REGISTERED = "registered", "Зарегистрирован"
         FAILED = "failed", "Ошибка регистрации"
 
+    class DeletionStatus(models.TextChoices):
+        ACTIVE = "active", "Активен"
+        DELETING = "deleting", "Удаляется"
+        DELETED = "deleted", "Удалён"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=protect_project_owner,
         related_name="projects",
+        null=True,
+        blank=True,
     )
     name = models.CharField(max_length=255)
     repo_url = models.URLField(validators=[validate_repo_url])
@@ -56,6 +73,12 @@ class Project(models.Model):
         choices=RegistrationStatus.choices,
         default=RegistrationStatus.PENDING,
     )
+    deletion_status = models.CharField(
+        "Состояние удаления",
+        max_length=8,
+        choices=DeletionStatus.choices,
+        default=DeletionStatus.ACTIVE,
+    )
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -65,7 +88,22 @@ class Project(models.Model):
         verbose_name_plural = "проекты"
         constraints = [
             models.UniqueConstraint(
-                fields=("owner",), name="projects_project_owner_unique"
+                fields=("owner",),
+                condition=~models.Q(deletion_status="deleted"),
+                name="projects_project_current_owner_unique",
+                violation_error_code="project_limit",
+                violation_error_message="У пользователя уже есть проект.",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    deletion_status__in=("active", "deleting", "deleted")
+                ),
+                name="projects_project_deletion_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(deletion_status="deleted")
+                | models.Q(owner__isnull=False),
+                name="projects_project_current_owner_required",
             ),
             models.CheckConstraint(
                 condition=models.Q(config_revision__gte=1),

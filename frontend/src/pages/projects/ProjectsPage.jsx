@@ -19,6 +19,11 @@ const buildLabels = {
   superseded: 'Сборка устарела',
 };
 
+const deletionLabels = {
+  deleting: 'Проект удаляется',
+  deleted: 'Проект удалён',
+};
+
 const notices = {
   created: 'Проект зарегистрирован.',
   saved: 'Проект сохранён. Engine не подтвердил регистрацию.',
@@ -52,15 +57,21 @@ export default function ProjectsPage() {
   const { projects, loading, error, reload } = useProjects();
   const notice = state?.notice;
   const project = projects?.[0];
-  const shouldRefresh = project?.registration_status === 'pending'
+  const isDeleting = project?.deletion_status === 'deleting';
+  const isDeleted = project?.deletion_status === 'deleted';
+  const deletionLabel = isDeleting || isDeleted ? deletionLabels[project.deletion_status] : null;
+  const shouldRefresh = isDeleting || (!isDeleted && (
+    project?.registration_status === 'pending'
     || (project?.registration_status === 'registered'
-      && [null, 'pending', 'running'].includes(project.build_status));
+      && [null, 'pending', 'running'].includes(project.build_status))
+  ));
+  const createLink = <Link className="primary-button" to="/projects/new">Создать проект</Link>;
 
   useEffect(() => {
-    if (!shouldRefresh || loading || error) return undefined;
+    if (!shouldRefresh || loading || (error && !isDeleting)) return undefined;
     const timer = window.setTimeout(reload, 15000);
     return () => window.clearTimeout(timer);
-  }, [shouldRefresh, loading, error, reload]);
+  }, [shouldRefresh, isDeleting, loading, error, reload]);
 
   return (
     <SiteLayout>
@@ -68,7 +79,7 @@ export default function ProjectsPage() {
         <Link className="projects-back" to="/hub">← Хаб</Link>
         <header className="projects-heading">
           <h1>Мои проекты</h1>
-          {project && (
+          {isDeleted ? createLink : project && (
             <button type="button" className="projects-button" onClick={reload} disabled={loading}>
               {loading ? 'Обновляем…' : 'Обновить статус'}
             </button>
@@ -93,7 +104,7 @@ export default function ProjectsPage() {
           <section className="projects-panel">
             <h2>У вас пока нет проектов</h2>
             <p>Подключите репозиторий, чтобы создать проект.</p>
-            <Link className="primary-button" to="/projects/new">Создать проект</Link>
+            {createLink}
           </section>
         )}
         {project && (
@@ -111,14 +122,16 @@ export default function ProjectsPage() {
                   {project.domain ? <code>{displayDomain(project.domain)}</code> : 'Домен не указан'}
                 </dd>
               </div>
+              {!deletionLabel && (
+                <div>
+                  <dt>Регистрация</dt>
+                  <dd>{registrationLabels[project.registration_status] ?? 'Статус недоступен'}</dd>
+                </div>
+              )}
               <div>
-                <dt>Регистрация</dt>
-                <dd>{registrationLabels[project.registration_status] ?? 'Статус недоступен'}</dd>
-              </div>
-              <div>
-                <dt>Сборка</dt>
+                <dt>{deletionLabel ? 'Состояние' : 'Сборка'}</dt>
                 <dd aria-live="polite">
-                  {buildLabels[project.build_status] ?? 'Статус сборки недоступен'}
+                  {deletionLabel ?? buildLabels[project.build_status] ?? 'Статус сборки недоступен'}
                 </dd>
               </div>
             </dl>
