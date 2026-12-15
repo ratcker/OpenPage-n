@@ -10,7 +10,7 @@ from django.utils.crypto import constant_time_compare
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from drf_spectacular.utils import OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser
@@ -19,8 +19,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.serializers import DetailResponseSerializer
+from core.schema import VALIDATION_ERROR_SCHEMA
 
-from .engine_api import EngineAPIError, EngineRegistrationError
+from .engine_api import EngineAPIError, EngineRegistrationError, registration_domain
 from .models import DeploymentApproval, Project
 from .sealing import SecretEncryptionError
 from .serializers import (
@@ -36,20 +37,21 @@ PROJECT_CONFLICTS = {
     "owner": ("project_limit", "У пользователя уже есть проект."),
     "subdomain": ("subdomain_conflict", "Этот поддомен уже занят."),
 }
-VALIDATION_ERROR_SCHEMA = {
-    "type": "object",
-    "additionalProperties": {
-        "oneOf": [
-            {"type": "string"},
-            {"type": "array", "items": {"type": "string"}},
-        ]
-    },
-}
 
 
 def _project_conflict(field):
     code, detail = PROJECT_CONFLICTS[field]
     return Response({"code": code, "detail": detail}, status=status.HTTP_409_CONFLICT)
+
+
+def _registration_failed(code, detail, project=None):
+    data = None
+    if project is not None:
+        data = ProjectSerializer(project, context={"skip_engine": True}).data
+    return Response(
+        {"code": code, "detail": detail, "project": data},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
 
 
 @extend_schema(tags=["Проекты"])
@@ -65,6 +67,22 @@ class ProjectListView(APIView):
             "build_status равен null во время и после удаления, если сборки ещё нет или Engine недоступен. "
             "domain равен null, если базовый домен Django не настроен корректно."
         ),
+        parameters=[
+            OpenApiParameter(
+                "X-Projects-Registration-Available",
+                bool,
+                OpenApiParameter.HEADER,
+                response=[200],
+                description="Настроены домен и подключение к Engine. Доступность сети не проверяется.",
+            ),
+            OpenApiParameter(
+                "X-Projects-Base-Domain",
+                str,
+                OpenApiParameter.HEADER,
+                response=[200],
+                description="Базовый домен для новых проектов в IDNA, если регистрация настроена.",
+            ),
+        ],
         responses={200: ProjectSerializer(many=True), 401: DetailResponseSerializer},
     )
     def get(self, request):
@@ -82,7 +100,14 @@ class ProjectListView(APIView):
                 refresh_project_deletion(project)
             except EngineAPIError:
                 pass
-        return Response(ProjectSerializer([project] if project else [], many=True).data)
+        response = Response(
+            ProjectSerializer([project] if project else [], many=True).data
+        )
+        domain = registration_domain()
+        response["X-Projects-Registration-Available"] = "true" if domain else "false"
+        if domain:
+            response["X-Projects-Base-Domain"] = domain
+        return response
 
     @extend_schema(
         operation_id="projects_create",
@@ -108,7 +133,7 @@ class ProjectListView(APIView):
                 ProjectRegistrationErrorSerializer,
                 description=(
                     "Engine не подтвердил регистрацию (project содержит сохранённую запись). "
-                    "При сбое шифрования project равен null."
+                    "При сбое шифрования или отсутствии настроек регистрации project равен null."
                 ),
             ),
         },
@@ -116,6 +141,11 @@ class ProjectListView(APIView):
     def post(self, request):
         serializer = ProjectCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if not registration_domain():
+            return _registration_failed(
+                "registration_unavailable",
+                "Создание проектов временно недоступно. Попробуйте позже.",
+            )
         projects = Project.objects.filter(owner=request.user)
         try:
             project = register_project(owner=request.user, **serializer.validated_data)
@@ -142,27 +172,14 @@ class ProjectListView(APIView):
                 return _project_conflict("subdomain")
             raise
         except EngineRegistrationError as error:
-            project = projects.filter(pk=error.project_id).first()
-            return Response(
-                {
-                    "code": "engine_registration_failed",
-                    "detail": "Engine не подтвердил регистрацию проекта.",
-                    "project": ProjectSerializer(
-                        project, context={"skip_engine": True}
-                    ).data
-                    if project
-                    else None,
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            return _registration_failed(
+                "engine_registration_failed",
+                "Engine не подтвердил регистрацию проекта.",
+                projects.filter(pk=error.project_id).first(),
             )
         except SecretEncryptionError:
-            return Response(
-                {
-                    "code": "encryption_unavailable",
-                    "detail": "Не удалось зашифровать секреты проекта.",
-                    "project": None,
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            return _registration_failed(
+                "encryption_unavailable", "Не удалось зашифровать секреты проекта."
             )
         return Response(ProjectSerializer(project).data, status=status.HTTP_201_CREATED)
 

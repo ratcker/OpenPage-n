@@ -11,6 +11,6 @@
 
 /* Visible keyboard focus */
 :focus-visible {
-  outline: 2px solid #a878ff;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }

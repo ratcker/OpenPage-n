@@ -281,7 +281,7 @@ class BookMetadataUploadAPITests(CatalogV2APITestCase):
             with self.subTest(name=name, declared_format=declared_format):
                 file = SimpleUploadedFile(name, content)
                 with patch(
-                    "knowledge.services.get_knowledge_storage",
+                    "knowledge.storage.get_knowledge_storage",
                     side_effect=AssertionError("storage must not be used"),
                 ):
                     response = self.client.post(
@@ -296,7 +296,7 @@ class BookMetadataUploadAPITests(CatalogV2APITestCase):
 
     def test_manual_cover_does_not_bypass_book_validation(self):
         with patch(
-            "knowledge.services.get_knowledge_storage",
+            "knowledge.storage.get_knowledge_storage",
             side_effect=AssertionError("storage must not be used"),
         ):
             response = self.client.post(
@@ -437,7 +437,7 @@ class BookUploadValidationAPITests(CatalogV2APITestCase):
         content = make_pdf()
         with override_settings(KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES=len(content) - 1):
             with patch(
-                "knowledge.services.get_knowledge_storage",
+                "knowledge.storage.get_knowledge_storage",
                 side_effect=AssertionError("storage must not be used"),
             ):
                 response = self.client.post(
@@ -666,6 +666,7 @@ class CreateBookCoverCleanupTests(TestCase):
                         storage=storage,
                     )
 
+            self.assertEqual(book.cover_key, old_key)
             book.refresh_from_db()
             self.assertEqual(book.cover_key, old_key)
             self.assertTrue(storage.exists(old_key))

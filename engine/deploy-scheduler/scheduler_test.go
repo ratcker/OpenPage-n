@@ -9,12 +9,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
 )
 
@@ -95,7 +98,7 @@ func newTestScheduler(t *testing.T, a *testAPIs, g *fakeGitOps) scheduler {
 		a.patches = append(a.patches, patch)
 		d := &a.queue[index]
 		if patch.Status == "publishing" && d.Status == "pending" {
-			if patch.Attempt != d.Attempts+1 || !uuidPattern.MatchString(patch.AttemptID) ||
+			if patch.Attempt != d.Attempts+1 || !validate.UUID(patch.AttemptID) ||
 				patch.AttemptID == d.AttemptID {
 				t.Error("unexpected new attempt")
 			}
@@ -267,39 +270,54 @@ func TestSchedulerDoesNotWriteStaleRelease(t *testing.T) {
 	}
 }
 
-func TestSchedulerKeepsUnknownStalePublication(t *testing.T) {
+func TestStaleMismatchReleasesNextProject(t *testing.T) {
 	requireHelm(t)
-	d := sampleDelivery(t)
-	d.Status, d.Attempts, d.AttemptID, d.IsCurrent = "publishing", 1, "843ecbb6-5aef-4b3a-9a73-04907be5b2d9", false
-	a := &testAPIs{queue: []delivery{d}}
-	g := &fakeGitOps{checkErr: errors.New("remote timeout")}
-	s := newTestScheduler(t, a, g)
-	manifests, err := s.render(context.Background(), d, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.saveAttempt(d, manifests); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.reconcile(context.Background()); err == nil {
-		t.Fatal("ignored remote check failure")
-	}
-	g.checkErr = nil
-	if err := s.reconcile(context.Background()); err == nil {
-		t.Fatal("treated remote mismatch as failure with no ownership guarantee")
-	}
-	a.mu.Lock()
-	status := a.queue[0].Status
-	a.mu.Unlock()
-	if status != "publishing" || g.writes != 0 {
-		t.Fatal("changed ambiguous publication")
-	}
-	s.exclusiveProjectPaths = true
-	step(t, s)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.queue[0].Status != "superseded" || g.writes != 0 || a.authCalls != 0 {
-		t.Fatal("incorrect exclusive-path stale recovery")
+	for _, exclusive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exclusive=%t", exclusive), func(t *testing.T) {
+			d, other := sampleDelivery(t), sampleDelivery(t)
+			d.Status, d.Attempts, d.AttemptID, d.IsCurrent = "publishing", 1, "843ecbb6-5aef-4b3a-9a73-04907be5b2d9", false
+			other.ID, other.ProjectID = "103338e4-381c-4f0e-9bc2-3b5cb8037003", "eeb3f452-c6d7-4631-a9f4-fe4b1d4438b6"
+			a := &testAPIs{queue: []delivery{d, other}}
+			g := &fakeGitOps{checkErr: errors.New("remote timeout")}
+			s := newTestScheduler(t, a, g)
+			s.exclusiveProjectPaths = exclusive
+			manifests, err := s.render(context.Background(), d, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.saveAttempt(d, manifests); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.reconcile(context.Background()); err == nil {
+				t.Fatal("ignored remote check failure")
+			}
+			g.checkErr = nil
+			step(t, s)
+			a.mu.Lock()
+			got, calls := a.queue[0], a.authCalls
+			a.mu.Unlock()
+			want := "review"
+			if exclusive {
+				want = "superseded"
+			}
+			if got.Status != want || got.AttemptID != d.AttemptID || got.Attempts != 1 || g.writes != 0 || calls != 0 {
+				t.Fatalf("incorrect stale recovery: %+v", got)
+			}
+			step(t, s)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.queue[1].Status != "published" || g.writes != 1 || a.authCalls != 1 {
+				t.Fatal("stale delivery blocked the next project")
+			}
+			if !exclusive {
+				data, err := os.ReadFile(filepath.Join(s.stateDir, "review-"+d.ID+"-"+d.AttemptID+".json"))
+				var archived savedAttempt
+				if err != nil || json.Unmarshal(data, &archived) != nil || archived.DeliveryID != d.ID ||
+					archived.AttemptID != d.AttemptID || archived.Attempt != 1 || !reflect.DeepEqual(archived.Manifests, manifests) {
+					t.Fatalf("lost evidence for manual review: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -355,6 +373,21 @@ func TestDjangoInvalidResponseAndRedirect(t *testing.T) {
 func step(t *testing.T, s scheduler) {
 	t.Helper()
 	if err := s.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStateDoesNotAcceptTruncatedJSON(t *testing.T) {
+	dir := t.TempDir()
+	if err := saveState(dir, "test.json", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	// The encoder writes "{}\n". A reader limited to two bytes sees a valid prefix.
+	var dst struct{}
+	if err := readState(dir, "test.json", 2, &dst); err == nil {
+		t.Fatal("accepted oversized state")
+	}
+	if err := readState(dir, "test.json", 3, &dst); err != nil {
 		t.Fatal(err)
 	}
 }

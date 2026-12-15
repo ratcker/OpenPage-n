@@ -1,12 +1,6 @@
 import logging
-import secrets
 
 from django.conf import settings
-from django.contrib.auth import get_user_model
-from django.contrib.auth.hashers import check_password, make_password
-from django.core.mail import send_mail
-from django.db import IntegrityError, transaction
-from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiExample,
@@ -16,7 +10,6 @@ from drf_spectacular.utils import (
     extend_schema,
 )
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -24,6 +17,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from core.schema import VALIDATION_ERROR_SCHEMA
 from core.throttles import (
     LoginEmailThrottle,
     LoginIPThrottle,
@@ -33,7 +27,14 @@ from core.throttles import (
     VerificationIPThrottle,
 )
 
-from .models import PendingRegistration
+from .models import User
+from .registration import (
+    REGISTRATION_CODE_TTL_MINUTES,
+    REGISTRATION_RESEND_COOLDOWN_SECONDS,
+    EmailDeliveryError,
+    confirm_registration,
+    start_registration,
+)
 from .serializers import (
     AuthSessionSerializer,
     DetailResponseSerializer,
@@ -45,35 +46,15 @@ from .serializers import (
     VerifyEmailSerializer,
 )
 
-User = get_user_model()
 logger = logging.getLogger(__name__)
 REFRESH_COOKIE = "refresh_token"
 REFRESH_COOKIE_PATH = "/api/auth"
 REFRESH_COOKIE_SAMESITE = "Lax"
 AUTH_TAG = "Авторизация"
-REGISTRATION_CODE_TTL_MINUTES = int(
-    settings.REGISTRATION_CODE_TTL.total_seconds() // 60
-)
-REGISTRATION_RESEND_COOLDOWN_SECONDS = int(
-    settings.REGISTRATION_RESEND_COOLDOWN.total_seconds()
-)
 REFRESH_COOKIE_MAX_AGE = int(
     settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds()
 )
 
-# DRF может вернуть строку или список сообщений для каждого ошибочного поля.
-VALIDATION_ERROR_SCHEMA = {
-    "type": "object",
-    "additionalProperties": {
-        "oneOf": [
-            {"type": "string"},
-            {
-                "type": "array",
-                "items": {"type": "string"},
-            },
-        ]
-    },
-}
 
 EXAMPLE_USER = {
     "id": 42,
@@ -95,20 +76,18 @@ REFRESH_COOKIE_DESCRIPTION = (
     "Для cross-origin fetch браузерный клиент должен использовать "
     "`credentials: 'include'`."
 )
-REFRESH_COOKIE_REQUIRED = OpenApiParameter(
-    name=REFRESH_COOKIE,
-    type=OpenApiTypes.STR,
-    location=OpenApiParameter.COOKIE,
-    required=True,
-    description=REFRESH_COOKIE_DESCRIPTION,
-)
-REFRESH_COOKIE_OPTIONAL = OpenApiParameter(
-    name=REFRESH_COOKIE,
-    type=OpenApiTypes.STR,
-    location=OpenApiParameter.COOKIE,
-    required=False,
-    description=REFRESH_COOKIE_DESCRIPTION,
-)
+
+
+def _refresh_cookie_parameter(*, required):
+    return OpenApiParameter(
+        name=REFRESH_COOKIE,
+        type=OpenApiTypes.STR,
+        location=OpenApiParameter.COOKIE,
+        required=required,
+        description=REFRESH_COOKIE_DESCRIPTION,
+    )
+
+
 SET_REFRESH_COOKIE_HEADER = OpenApiParameter(
     name="Set-Cookie",
     type=OpenApiTypes.STR,
@@ -142,30 +121,6 @@ CLEAR_LOGOUT_COOKIE_HEADER = OpenApiParameter(
 )
 
 
-class EmailDeliveryError(Exception):
-    pass
-
-
-# Письмо с кодом подтверждения
-def send_verification_code(email, code):
-    try:
-        sent = send_mail(
-            subject="Код подтверждения Опенпейч",
-            message=(
-                f"Ваш код подтверждения Опенпейч: {code}\n\n"
-                f"Код действует {REGISTRATION_CODE_TTL_MINUTES} минут.\n"
-            ),
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[email],
-        )
-    except Exception as error:
-        raise EmailDeliveryError from error
-
-    if sent != 1:
-        raise EmailDeliveryError
-
-
-# Refresh-cookie
 def set_refresh_cookie(response, refresh):
     lifetime = settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"]
     response.set_cookie(
@@ -187,19 +142,14 @@ def clear_refresh_cookie(response):
     )
 
 
-# Ответ после входа или обновления токена
 def auth_response(user, refresh):
     response = Response(
-        {
-            "access": str(refresh.access_token),
-            "user": UserSerializer(user).data,
-        }
+        {"access": str(refresh.access_token), "user": UserSerializer(user).data}
     )
     set_refresh_cookie(response, refresh)
     return response
 
 
-# Текущий пользователь
 class MeView(APIView):
     permission_classes = (IsAuthenticated,)
 
@@ -264,10 +214,12 @@ class MeView(APIView):
         return Response(UserSerializer(request.user).data)
 
 
-# Регистрация
-class RegisterView(APIView):
-    authentication_classes = []
+class PublicAuthView(APIView):
+    authentication_classes = ()
     permission_classes = (AllowAny,)
+
+
+class RegisterView(PublicAuthView):
     parser_classes = (JSONParser,)
     throttle_classes = (RegisterIPThrottle, RegisterEmailThrottle)
 
@@ -353,47 +305,10 @@ class RegisterView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         email = data["email"]
-        now = timezone.now()
-        code = f"{secrets.randbelow(1_000_000):06d}"
-
         try:
-            with transaction.atomic():
-                pending = (
-                    PendingRegistration.objects.select_for_update()
-                    .filter(email=email)
-                    .first()
-                )
-
-                if pending and (
-                    pending.sent_at > now - settings.REGISTRATION_RESEND_COOLDOWN
-                ):
-                    raise ValidationError(
-                        {
-                            "email": (
-                                "Код уже отправлен. Запросите новый код "
-                                "через 60 секунд."
-                            )
-                        }
-                    )
-
-                if User.objects.filter(email__iexact=email).exists():
-                    raise ValidationError(
-                        {"email": "Пользователь с таким email уже существует."}
-                    )
-
-                if pending is None:
-                    pending = PendingRegistration(email=email)
-
-                pending.name = data["name"]
-                pending.password_hash = make_password(data["password"])
-                pending.code_hash = make_password(code)
-                pending.sent_at = now
-                pending.expires_at = now + settings.REGISTRATION_CODE_TTL
-                pending.failed_attempts = 0
-                pending.save()
-
-                # Сбой почты откатит и новую заявку, и обновление старой.
-                send_verification_code(email, code)
+            start_registration(
+                email=email, name=data["name"], password=data["password"]
+            )
         except EmailDeliveryError:
             logger.exception("Не удалось отправить код подтверждения регистрации.")
             return Response(
@@ -414,10 +329,7 @@ class RegisterView(APIView):
         )
 
 
-# Подтверждение почты
-class VerifyEmailView(APIView):
-    authentication_classes = []
-    permission_classes = (AllowAny,)
+class VerifyEmailView(PublicAuthView):
     parser_classes = (JSONParser,)
     throttle_classes = (VerificationIPThrottle, VerificationEmailThrottle)
 
@@ -476,80 +388,14 @@ class VerifyEmailView(APIView):
     def post(self, request):
         serializer = VerifyEmailSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data["email"]
-        code = serializer.validated_data["code"]
-        verification_error = None
-        user = None
-
-        with transaction.atomic():
-            # Одну заявку нельзя одновременно подтвердить двумя запросами.
-            pending = (
-                PendingRegistration.objects.select_for_update()
-                .filter(email=email)
-                .first()
-            )
-
-            if pending is None:
-                raise ValidationError(
-                    {
-                        "email": (
-                            "Заявка на регистрацию не найдена. Запросите новый код."
-                        )
-                    }
-                )
-
-            if User.objects.filter(email__iexact=email).exists():
-                raise ValidationError(
-                    {"email": "Пользователь с таким email уже существует."}
-                )
-
-            if pending.expires_at <= timezone.now():
-                raise ValidationError(
-                    {"code": "Срок действия кода истёк. Запросите новый код."}
-                )
-
-            if pending.failed_attempts >= settings.REGISTRATION_MAX_ATTEMPTS:
-                raise ValidationError(
-                    {"code": "Превышен лимит попыток. Запросите новый код."}
-                )
-
-            if not check_password(code, pending.code_hash):
-                pending.failed_attempts += 1
-                pending.save(update_fields=["failed_attempts"])
-                if pending.failed_attempts >= settings.REGISTRATION_MAX_ATTEMPTS:
-                    verification_error = {
-                        "code": "Превышен лимит попыток. Запросите новый код."
-                    }
-                else:
-                    verification_error = {"code": "Неверный код подтверждения."}
-            else:
-                try:
-                    with transaction.atomic():
-                        user = User.objects.create_user_with_encoded_password(
-                            email=pending.email,
-                            encoded_password=pending.password_hash,
-                            name=pending.name,
-                        )
-                except IntegrityError:
-                    verification_error = {
-                        "email": "Пользователь с таким email уже существует."
-                    }
-                else:
-                    pending.delete()
-
-        if verification_error:
-            raise ValidationError(verification_error)
-
+        user = confirm_registration(**serializer.validated_data)
         return Response(
             UserSerializer(user).data,
             status=status.HTTP_201_CREATED,
         )
 
 
-# Вход в аккаунт
-class LoginView(APIView):
-    authentication_classes = []
-    permission_classes = (AllowAny,)
+class LoginView(PublicAuthView):
     throttle_classes = (LoginIPThrottle, LoginEmailThrottle)
 
     @extend_schema(
@@ -614,11 +460,7 @@ class LoginView(APIView):
         return auth_response(user, RefreshToken.for_user(user))
 
 
-# Обновление токена
-class RefreshView(APIView):
-    authentication_classes = []
-    permission_classes = (AllowAny,)
-
+class RefreshView(PublicAuthView):
     @extend_schema(
         operation_id="auth_refresh",
         summary="Обновить сессию",
@@ -633,7 +475,7 @@ class RefreshView(APIView):
         auth=[],
         request=None,
         parameters=[
-            REFRESH_COOKIE_REQUIRED,
+            _refresh_cookie_parameter(required=True),
             SET_REFRESH_COOKIE_HEADER,
             CLEAR_INVALID_REFRESH_COOKIE_HEADER,
         ],
@@ -691,11 +533,7 @@ class RefreshView(APIView):
         return auth_response(user, RefreshToken.for_user(user))
 
 
-# Выход из аккаунта
-class LogoutView(APIView):
-    authentication_classes = []
-    permission_classes = (AllowAny,)
-
+class LogoutView(PublicAuthView):
     @extend_schema(
         operation_id="auth_logout",
         summary="Выйти",
@@ -707,7 +545,10 @@ class LogoutView(APIView):
         tags=[AUTH_TAG],
         auth=[],
         request=None,
-        parameters=[REFRESH_COOKIE_OPTIONAL, CLEAR_LOGOUT_COOKIE_HEADER],
+        parameters=[
+            _refresh_cookie_parameter(required=False),
+            CLEAR_LOGOUT_COOKIE_HEADER,
+        ],
         responses={
             200: OpenApiResponse(
                 response=DetailResponseSerializer,

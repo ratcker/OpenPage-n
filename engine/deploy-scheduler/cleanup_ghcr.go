@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/apiclient"
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 const (
@@ -20,7 +21,7 @@ type ghcrCleaner struct {
 }
 
 func (g ghcrCleaner) deletePackages(ctx context.Context, id string) error {
-	if !uuidPattern.MatchString(id) {
+	if !validate.UUID(id) {
 		return errors.New("invalid project UUID")
 	}
 	if err := g.checkAccess(ctx); err != nil {
@@ -98,9 +99,7 @@ func (g ghcrCleaner) packageExists(ctx context.Context, name string) (bool, erro
 			Login string `json:"login"`
 		} `json:"owner"`
 	}
-	const limit = 64 << 10
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(data) > limit || json.Unmarshal(data, &pkg) != nil ||
+	if apiclient.ReadJSON(resp.Body, &pkg, 64<<10, false) != nil ||
 		pkg.ID <= 0 || pkg.Name != name || pkg.Type != "container" ||
 		!strings.EqualFold(pkg.Owner.Login, ghcrOrganization) {
 		return false, errors.New("GitHub Packages did not confirm package ownership")
@@ -109,16 +108,8 @@ func (g ghcrCleaner) packageExists(ctx context.Context, name string) (bool, erro
 }
 
 func (g ghcrCleaner) request(ctx context.Context, method, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, g.api.baseURL+path, nil)
-	if err != nil {
-		return nil, errors.New("could not construct GitHub Packages request")
-	}
-	req.Header.Set("Authorization", "Bearer "+g.api.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := g.api.http.Do(req)
-	if err != nil {
-		return nil, errors.New("GitHub Packages request failed or timed out")
-	}
-	return resp, nil
+	return g.api.Do(ctx, method, path, nil, http.Header{
+		"Accept":               {"application/vnd.github+json"},
+		"X-Github-Api-Version": {"2022-11-28"},
+	})
 }

@@ -3,12 +3,13 @@ package engineapi
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 
 	"github.com/lib/pq"
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 var (
@@ -16,69 +17,65 @@ var (
 	errBuildConflict = errors.New("build state, PipelineRun, digest, or cleanup conflicts")
 	errBuildService  = errors.New("service must be present in config_snapshot")
 	errImageDigests  = errors.New("image_digests must contain valid immutable image references for services in the snapshot")
-	imageRefPattern  = regexp.MustCompile(`^((([a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+|localhost)(:[0-9]+)?|[a-zA-Z0-9-]+:[0-9]+|\[[0-9a-fA-F:]+\](:[0-9]+)?)(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$`)
 )
 
 type claimedBuild struct {
-	ID                 string            `json:"id"`
-	SourceEventID      string            `json:"source_event_id"`
-	ProjectID          string            `json:"project_id"`
-	RepoURL            string            `json:"repo_url"`
-	SHA                string            `json:"sha"`
-	Status             string            `json:"status"`
-	ConfigRevision     int64             `json:"config_revision"`
-	ConfigSnapshot     json.RawMessage   `json:"config_snapshot"`
-	PipelineRuns       map[string]string `json:"pipeline_runs"`
-	ImageDigests       map[string]string `json:"image_digests"`
-	PipelineRunCleanup map[string]bool   `json:"pipeline_run_cleanup"`
-	FailedService      *string           `json:"failed_service"`
+	buildState
+	SourceEventID  string          `json:"source_event_id"`
+	ProjectID      string          `json:"project_id"`
+	RepoURL        string          `json:"repo_url"`
+	SHA            string          `json:"sha"`
+	ConfigRevision int64           `json:"config_revision"`
+	ConfigSnapshot json.RawMessage `json:"config_snapshot"`
+}
+
+// PostgreSQL хранит состояние каждого сервиса в JSONB.
+type serviceMap[T any] map[string]T
+
+func (m *serviceMap[T]) Scan(value any) error {
+	data, ok := value.([]byte)
+	if !ok {
+		return errors.New("expected JSONB service map")
+	}
+	return json.Unmarshal(data, m)
+}
+
+func (m serviceMap[T]) Value() (driver.Value, error) {
+	data, err := json.Marshal(m)
+	return string(data), err
 }
 
 type buildState struct {
-	ID                 string            `json:"id"`
-	Status             string            `json:"status"`
-	PipelineRuns       map[string]string `json:"pipeline_runs"`
-	ImageDigests       map[string]string `json:"image_digests"`
-	PipelineRunCleanup map[string]bool   `json:"pipeline_run_cleanup"`
-	FailedService      *string           `json:"failed_service"`
+	ID                 string             `json:"id"`
+	Status             string             `json:"status"`
+	PipelineRuns       serviceMap[string] `json:"pipeline_runs"`
+	ImageDigests       serviceMap[string] `json:"image_digests"`
+	PipelineRunCleanup serviceMap[bool]   `json:"pipeline_run_cleanup"`
+	FailedService      *string            `json:"failed_service"`
 }
 
 type buildPatch struct {
-	PipelineRuns       map[string]string `json:"pipeline_runs"`
-	Status             *string           `json:"status"`
-	ImageDigests       map[string]string `json:"image_digests"`
-	PipelineRunCleanup map[string]bool   `json:"pipeline_run_cleanup"`
-	FailedService      *string           `json:"failed_service"`
+	PipelineRuns       serviceMap[string] `json:"pipeline_runs"`
+	Status             *string            `json:"status"`
+	ImageDigests       serviceMap[string] `json:"image_digests"`
+	PipelineRunCleanup serviceMap[bool]   `json:"pipeline_run_cleanup"`
+	FailedService      *string            `json:"failed_service"`
 }
 
-func (a api) claim(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
-	defer cancel()
-	build, err := claimBuild(ctx, a.db)
-	if errors.Is(err, sql.ErrNoRows) {
-		w.WriteHeader(http.StatusNoContent)
-		return
+func (a api) buildHandler(query func(context.Context, *sql.DB) (claimedBuild, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+		defer cancel()
+		build, err := query(ctx, a.db)
+		if errors.Is(err, sql.ErrNoRows) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeResult(w, http.StatusOK, build, err)
 	}
-	writeResult(w, http.StatusOK, build, err)
 }
 
-func (a api) runningBuild(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
-	defer cancel()
-	build, err := findRunningBuild(ctx, a.db)
-	if errors.Is(err, sql.ErrNoRows) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	writeResult(w, http.StatusOK, build, err)
-}
-
-func (a api) patchBuild(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
-		writeError(w, http.StatusBadRequest, "id must be a UUID")
-		return
-	}
+func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 	var input buildPatch
 	if !readJSON(w, r, &input) {
 		return
@@ -89,7 +86,7 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, name := range input.PipelineRuns {
-		if len(name) > 253 || !lowerDNSName.MatchString(name) {
+		if !validate.DNSName(name) {
 			writeError(w, http.StatusBadRequest, "PipelineRun names must be Kubernetes DNS names")
 			return
 		}
@@ -99,7 +96,7 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, image := range input.ImageDigests {
-		if !imageRefPattern.MatchString(image) {
+		if !validate.ImageReference(image) {
 			writeError(w, http.StatusBadRequest, errImageDigests.Error())
 			return
 		}
@@ -156,24 +153,11 @@ func findRunningBuild(ctx context.Context, db *sql.DB) (claimedBuild, error) {
 
 func scanClaimedBuild(row *sql.Row) (claimedBuild, error) {
 	var build claimedBuild
-	var runs, digests, cleanup []byte
 	err := row.Scan(
 		&build.ID, &build.SourceEventID, &build.ProjectID, &build.RepoURL, &build.SHA,
 		&build.Status, &build.ConfigRevision, &build.ConfigSnapshot,
-		&runs, &digests, &cleanup, &build.FailedService)
-	if err != nil {
-		return build, err
-	}
-	if err := json.Unmarshal(runs, &build.PipelineRuns); err != nil {
-		return build, err
-	}
-	if err := json.Unmarshal(digests, &build.ImageDigests); err != nil {
-		return build, err
-	}
-	if err := json.Unmarshal(cleanup, &build.PipelineRunCleanup); err != nil {
-		return build, err
-	}
-	return build, nil
+		&build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &build.FailedService)
+	return build, err
 }
 
 func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (buildState, error) {
@@ -198,161 +182,34 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 		}
 	}
 
-	var snapshot, runs, digests, cleanup []byte
+	var snapshot []byte
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, status, pipeline_runs, image_digests, pipeline_run_cleanup, config_snapshot, failed_service
 		FROM builds WHERE id = $1 FOR UPDATE`, id).Scan(
-		&build.ID, &build.Status, &runs, &digests, &cleanup, &snapshot, &build.FailedService)
+		&build.ID, &build.Status, &build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &snapshot, &build.FailedService)
 	if errors.Is(err, sql.ErrNoRows) {
 		return build, errBuildNotFound
 	}
 	if err != nil {
 		return build, err
 	}
-	if err := json.Unmarshal(runs, &build.PipelineRuns); err != nil {
-		return build, err
-	}
-	if err := json.Unmarshal(digests, &build.ImageDigests); err != nil {
-		return build, err
-	}
-	if err := json.Unmarshal(cleanup, &build.PipelineRunCleanup); err != nil {
-		return build, err
-	}
 	var config projectConfig
 	if err := json.Unmarshal(snapshot, &config); err != nil {
 		return build, err
 	}
-	for name := range input.PipelineRuns {
-		if _, ok := config.Services[name]; !ok {
-			return build, errBuildService
-		}
-	}
-	for name := range input.ImageDigests {
-		if _, ok := config.Services[name]; !ok {
-			return build, errBuildService
-		}
-	}
-	for name := range input.PipelineRunCleanup {
-		if _, ok := config.Services[name]; !ok {
-			return build, errBuildService
-		}
-	}
-	if input.FailedService != nil {
-		if _, ok := config.Services[*input.FailedService]; !ok {
-			return build, errBuildService
-		}
-	}
-
-	changed := false
-	for service, name := range input.PipelineRuns {
-		if old, exists := build.PipelineRuns[service]; exists {
-			if old != name {
-				return build, errBuildConflict
-			}
-		} else {
-			if build.Status != "running" || build.FailedService != nil {
-				return build, errBuildConflict
-			}
-			for otherService, otherName := range build.PipelineRuns {
-				if otherService != service && otherName == name {
-					return build, errBuildConflict
-				}
-			}
-			build.PipelineRuns[service] = name
-			build.PipelineRunCleanup[service] = false
-			changed = true
-		}
-	}
-	for service, digest := range input.ImageDigests {
-		if old, exists := build.ImageDigests[service]; exists {
-			if old != digest {
-				return build, errBuildConflict
-			}
-		} else {
-			if build.Status != "running" {
-				return build, errBuildConflict
-			}
-			build.ImageDigests[service] = digest
-			changed = true
-		}
-	}
-	for service := range input.PipelineRunCleanup {
-		if _, exists := build.PipelineRuns[service]; !exists {
-			return build, errBuildConflict
-		}
-		if !build.PipelineRunCleanup[service] {
-			if build.Status != "running" {
-				return build, errBuildConflict
-			}
-			build.PipelineRunCleanup[service] = true
-			changed = true
-		}
-	}
-	if input.FailedService != nil {
-		service := *input.FailedService
-		if build.PipelineRuns[service] == "" {
-			return build, errBuildConflict
-		}
-		if build.FailedService == nil {
-			if build.Status != "running" {
-				return build, errBuildConflict
-			}
-			build.FailedService = input.FailedService
-			changed = true
-		} else if *build.FailedService != service {
-			return build, errBuildConflict
-		}
-	}
-	if build.FailedService != nil && build.ImageDigests[*build.FailedService] != "" {
-		return build, errBuildConflict
-	}
-
-	if build.Status != "running" {
-		if input.Status != nil && *input.Status != build.Status {
-			return build, errBuildConflict
-		}
-		return build, tx.Commit()
-	}
-	if input.Status != nil {
-		for service := range build.PipelineRuns {
-			if !build.PipelineRunCleanup[service] {
-				return build, errBuildConflict
-			}
-		}
-		if *input.Status == "succeeded" {
-			if build.FailedService != nil {
-				return build, errBuildConflict
-			}
-			for service := range config.Services {
-				if build.ImageDigests[service] == "" || build.PipelineRuns[service] == "" {
-					return build, errBuildConflict
-				}
-			}
-		}
-		build.Status = *input.Status
-		changed = true
+	changed, err := build.apply(input, config.Services)
+	if err != nil {
+		return build, err
 	}
 	if !changed {
 		return build, tx.Commit()
 	}
 
-	runJSON, err := json.Marshal(build.PipelineRuns)
-	if err != nil {
-		return build, err
-	}
-	digestJSON, err := json.Marshal(build.ImageDigests)
-	if err != nil {
-		return build, err
-	}
-	cleanupJSON, err := json.Marshal(build.PipelineRunCleanup)
-	if err != nil {
-		return build, err
-	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE builds
 		SET status = $2, pipeline_runs = $3::jsonb, image_digests = $4::jsonb,
 		    pipeline_run_cleanup = $5::jsonb, failed_service = $6, updated_at = now()
-		WHERE id = $1`, id, build.Status, string(runJSON), string(digestJSON), string(cleanupJSON), build.FailedService); err != nil {
+		WHERE id = $1`, id, build.Status, build.PipelineRuns, build.ImageDigests, build.PipelineRunCleanup, build.FailedService); err != nil {
 		return build, err
 	}
 	if build.Status == "succeeded" {
@@ -367,4 +224,116 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 		}
 	}
 	return build, tx.Commit()
+}
+
+func (m serviceMap[T]) matches(services map[string]serviceConfig) bool {
+	for name := range m {
+		if _, ok := services[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Проверяем все имена до перехода состояния, чтобы отличить неверный запрос от конфликта.
+func (b *buildState) apply(input buildPatch, services map[string]serviceConfig) (bool, error) {
+	if !input.PipelineRuns.matches(services) || !input.ImageDigests.matches(services) ||
+		!input.PipelineRunCleanup.matches(services) {
+		return false, errBuildService
+	}
+	if input.FailedService != nil {
+		if _, ok := services[*input.FailedService]; !ok {
+			return false, errBuildService
+		}
+	}
+
+	running := b.Status == "running"
+	changed := false
+	for service, name := range input.PipelineRuns {
+		if old, exists := b.PipelineRuns[service]; exists {
+			if old != name {
+				return false, errBuildConflict
+			}
+			continue
+		}
+		if !running || b.FailedService != nil {
+			return false, errBuildConflict
+		}
+		for _, other := range b.PipelineRuns {
+			if name == other {
+				return false, errBuildConflict
+			}
+		}
+		b.PipelineRuns[service] = name
+		b.PipelineRunCleanup[service] = false
+		changed = true
+	}
+	for service, digest := range input.ImageDigests {
+		if previous, exists := b.ImageDigests[service]; exists {
+			if previous != digest {
+				return false, errBuildConflict
+			}
+			continue
+		}
+		if !running {
+			return false, errBuildConflict
+		}
+		b.ImageDigests[service] = digest
+		changed = true
+	}
+	for service := range input.PipelineRunCleanup {
+		if _, exists := b.PipelineRuns[service]; !exists {
+			return false, errBuildConflict
+		}
+		if b.PipelineRunCleanup[service] {
+			continue
+		}
+		if !running {
+			return false, errBuildConflict
+		}
+		b.PipelineRunCleanup[service] = true
+		changed = true
+	}
+	if input.FailedService != nil {
+		if b.PipelineRuns[*input.FailedService] == "" {
+			return false, errBuildConflict
+		}
+		if b.FailedService == nil && running {
+			b.FailedService = input.FailedService
+			changed = true
+		} else if !sameString(input.FailedService, b.FailedService) {
+			return false, errBuildConflict
+		}
+	}
+	if b.FailedService != nil && b.ImageDigests[*b.FailedService] != "" {
+		return false, errBuildConflict
+	}
+	if input.Status == nil || *input.Status == b.Status {
+		return changed, nil
+	}
+	if !running || !b.canFinish(*input.Status, services) {
+		return false, errBuildConflict
+	}
+	b.Status = *input.Status
+	return true, nil
+}
+
+func (b buildState) canFinish(status string, services map[string]serviceConfig) bool {
+	for service := range b.PipelineRuns {
+		if !b.PipelineRunCleanup[service] {
+			return false
+		}
+	}
+	if status == "failed" {
+		return true
+	}
+	if b.FailedService != nil {
+		return false
+	}
+	for service := range services {
+		if b.ImageDigests[service] == "" || b.PipelineRuns[service] == "" {
+			return false
+		}
+	}
+	return true
 }

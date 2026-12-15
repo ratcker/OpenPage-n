@@ -6,7 +6,6 @@ import App from './App.jsx';
 import AuthProvider from './auth/AuthProvider/AuthProvider.jsx';
 import './styles/index.css';
 
-// Запуск приложения
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>

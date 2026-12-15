@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	errConflict = errors.New("conflict")
+	errConflict = errors.New("project configuration or observed state conflicts")
 	errNotFound = errors.New("project not found")
 )
 
@@ -89,8 +89,9 @@ func registerProject(ctx context.Context, db *sql.DB, id, repoURL string, enable
 
 func readConfiguredProject(row *sql.Row) (configuredProject, error) {
 	var p configuredProject
-	var config []byte
-	err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision, &p.Enabled, &p.lifecycle, &config, &p.ConfigRevision)
+	var config []byte // До первой настройки проекта колонка может быть NULL.
+	err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision,
+		&p.Enabled, &p.lifecycle, &config, &p.ConfigRevision)
 	p.Config = config
 	return p, err
 }
@@ -144,24 +145,37 @@ func readProject(row *sql.Row) (project, error) {
 	return p, err
 }
 
-func watcherProjects(ctx context.Context, db *sql.DB) ([]project, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT id, repo_url, observed_sha, observed_revision
-		FROM projects WHERE enabled AND lifecycle = 'active' ORDER BY id`)
+type rowScanner interface {
+	Scan(...any) error
+}
+
+func queryList[T any](ctx context.Context, db *sql.DB, query string, scan func(rowScanner) (T, error)) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	projects := []project{}
+	items := []T{} // Пустой список отдаём как [], а не null.
 	for rows.Next() {
-		var p project
-		if err := rows.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision); err != nil {
+		item, err := scan(rows)
+		if err != nil {
 			return nil, err
 		}
-		projects = append(projects, p)
+		items = append(items, item)
 	}
-	return projects, rows.Err()
+	return items, rows.Err()
+}
+
+func watcherProjects(ctx context.Context, db *sql.DB) ([]project, error) {
+	const query = `
+		SELECT id, repo_url, observed_sha, observed_revision
+		FROM projects WHERE enabled AND lifecycle = 'active' ORDER BY id`
+	return queryList(ctx, db, query, func(row rowScanner) (project, error) {
+		var p project
+		err := row.Scan(&p.ID, &p.RepoURL, &p.ObservedSHA, &p.ObservedRevision)
+		return p, err
+	})
 }
 
 func recordObservation(ctx context.Context, db *sql.DB, id string, input observation) (project, error) {

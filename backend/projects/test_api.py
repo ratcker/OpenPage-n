@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -24,7 +25,11 @@ PROJECT_FIELDS = {
 }
 
 
-@override_settings(PROJECTS_BASE_DOMAIN="пример.рф")
+@override_settings(
+    PROJECTS_BASE_DOMAIN="пример.рф",
+    ENGINE_API_URL="http://engine:4444",
+    ENGINE_PLATFORM_TOKEN="platform-token",
+)
 class ProjectAPITests(APITestCase):
     @classmethod
     def setUpTestData(cls):
@@ -52,10 +57,57 @@ class ProjectAPITests(APITestCase):
 
     def test_requires_existing_jwt_authentication(self):
         self.client.credentials()
-        self.assertEqual(self.client.get(self.url).status_code, 401)
+        unauthorized = self.client.get(self.url)
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertNotIn("X-Projects-Base-Domain", unauthorized.headers)
         self.assertEqual(self.post().status_code, 401)
         self.client.credentials(HTTP_AUTHORIZATION="Bearer broken")
         self.assertEqual(self.client.get(self.url).status_code, 401)
+
+    @override_settings(PROJECTS_BASE_DOMAIN=" Projects.Пример.РФ. ")
+    @patch(
+        "projects.serializers.get_project_state", return_value={"build_status": None}
+    )
+    @patch("projects.services.send_registration", return_value=1)
+    def test_domain_preview_matches_registration_and_list(self, send, get_state):
+        response = self.client.get(self.url)
+        self.assertEqual(response.json(), [])
+        self.assertEqual(response["X-Projects-Registration-Available"], "true")
+        domain = response["X-Projects-Base-Domain"]
+        self.assertEqual(domain, "projects.xn--e1afmkfd.xn--p1ai")
+        created = self.post(subdomain="Demo")
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["domain"], f"demo.{domain}")
+        payload = json.loads(send.call_args.args[1])
+        self.assertEqual(payload["config"]["hostname"], created.json()["domain"])
+        self.assertEqual(self.client.get(self.url).json(), [created.json()])
+
+    @patch("projects.views.register_project")
+    def test_registration_not_configured_does_not_consume_project_limit(self, register):
+        for field, value in (
+            ("PROJECTS_BASE_DOMAIN", ""),
+            ("PROJECTS_BASE_DOMAIN", "bad.example/path"),
+            ("PROJECTS_BASE_DOMAIN", "127.0.0.1"),
+            ("ENGINE_API_URL", ""),
+            ("ENGINE_API_URL", "http://engine:bogus"),
+            ("ENGINE_PLATFORM_TOKEN", ""),
+            ("ENGINE_PLATFORM_TOKEN", "invalid token"),
+        ):
+            with (
+                self.subTest(field=field, value=value),
+                override_settings(**{field: value}),
+            ):
+                response = self.client.get(self.url)
+                self.assertEqual(response.json(), [])
+                self.assertEqual(response["X-Projects-Registration-Available"], "false")
+                self.assertNotIn("X-Projects-Base-Domain", response.headers)
+                error = self.post()
+                self.assertEqual(error.status_code, 503)
+                self.assertEqual(error.json()["code"], "registration_unavailable")
+                self.assertIsNone(error.json()["project"])
+                self.assertNotIn(field, error.json()["detail"])
+        register.assert_not_called()
+        self.assertFalse(Project.objects.exists())
 
     @patch("projects.serializers.get_project_state")
     def test_list_contains_only_the_current_users_project(self, get_state):
@@ -273,6 +325,11 @@ class ProjectSchemaTests(SimpleTestCase):
         )
         self.assertEqual(post["security"], [{"jwtAuth": []}])
         self.assertEqual(operations["get"]["security"], [{"jwtAuth": []}])
+        headers = operations["get"]["responses"]["200"]["headers"]
+        self.assertEqual(headers["X-Projects-Base-Domain"]["schema"]["type"], "string")
+        self.assertEqual(
+            headers["X-Projects-Registration-Available"]["schema"]["type"], "boolean"
+        )
 
         components = schema["components"]["schemas"]
         write = components["ProjectCreateRequest"]

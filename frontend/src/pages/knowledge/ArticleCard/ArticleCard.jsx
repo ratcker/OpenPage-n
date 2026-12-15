@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import ArticleMeta from '../ArticleMeta.jsx';
+
 const markdownImagePattern = /!\[([^\]\r\n]*)\]\(\s*([^\s)]+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/;
 const articleImagePathPattern = /^\/api\/knowledge\/article-images\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/$/i;
 
@@ -20,15 +22,6 @@ function articleExcerpt(body) {
     .trim();
 
   return text.length > 170 ? `${text.slice(0, 167).trim()}…` : text;
-}
-
-function formatArticleDate(value) {
-  if (!value) return '';
-  return new Intl.DateTimeFormat('ru-RU', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(new Date(value));
 }
 
 function ArticleCardMark({ article }) {
@@ -54,7 +47,6 @@ function ArticleCardMark({ article }) {
 }
 
 export default function ArticleCard({ article }) {
-  const author = article.author;
   const excerpt = articleExcerpt(article.body || '');
   const articleUrl = `/knowledge/articles/${article.id}`;
 
@@ -62,22 +54,7 @@ export default function ArticleCard({ article }) {
     <article className="article-card">
       <ArticleCardMark article={article} />
       <div className="article-card-copy">
-        <div className="article-card-meta">
-          {author?.id ? (
-            <Link to={`/knowledge/authors/${author.id}`}>
-              {author.avatar_url && (
-                <img src={author.avatar_url} alt="" loading="lazy" />
-              )}
-              {author.display_name}
-            </Link>
-          ) : (
-            <span>{author?.display_name || 'Автор не указан'}</span>
-          )}
-          {article.created_at && <time>{formatArticleDate(article.created_at)}</time>}
-          {article.visibility === 'private' && (
-            <span className="article-visibility">Приватная</span>
-          )}
-        </div>
+        <ArticleMeta article={article} compact />
         <h3><Link to={articleUrl}>{article.title}</Link></h3>
         {excerpt && <p className="article-card-excerpt">{excerpt}</p>}
       </div>

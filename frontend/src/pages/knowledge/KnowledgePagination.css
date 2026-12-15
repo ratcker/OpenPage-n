@@ -9,15 +9,15 @@
 .knowledge-pagination button {
   min-width: 92px;
   min-height: 38px;
-  border: 1px solid #3d3449;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--soft-text);
-  background: #18141e;
+  background: var(--field);
   cursor: pointer;
 }
 
 .knowledge-pagination button:hover:not(:disabled) {
-  border-color: #7050a5;
+  border-color: var(--input-line);
   color: var(--text);
 }
 

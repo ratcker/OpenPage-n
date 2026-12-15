@@ -1,26 +1,284 @@
+x-k3s-image: &k3s-image rancher/k3s:v1.33.6-k3s1
+x-engine-db: &database-url postgres://engine:openpage-local@postgres:5432/openpage_engine?sslmode=disable
+x-engine-image: &engine-image ${COMPOSE_PROJECT_NAME}-engine-api:local
+x-node-ip: &node-ip ${OPENPAGE_K3S_NODE_IP:-10.89.23.10}
+x-worker: &worker
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  pull_policy: build
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:mode=1777"]
+  restart: on-failure
+
 services:
+  state-init:
+    image: alpine:3.22
+    network_mode: none
+    command: ["/bin/sh", "/init-state.sh"]
+    volumes:
+      - ./infrastructure/local/init-state.sh:/init-state.sh:ro
+      - ./data/${COMPOSE_PROJECT_NAME}:/state
+
+  postgres:
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: openpage_engine
+      POSTGRES_USER: engine
+      POSTGRES_PASSWORD: openpage-local
+    volumes:
+      - ./data/${COMPOSE_PROJECT_NAME}/engine-db:/var/lib/postgresql/data
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "engine", "-d", "openpage_engine"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: *engine-image
+    pull_policy: never
+    entrypoint: ["/migrate"]
+    command: ["-path", "/migrations", "-database", *database-url, "up"]
+    networks: [database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  engine-api:
+    image: *engine-image
+    pull_policy: build
+    build:
+      context: ./engine
+      dockerfile: engine-api/Dockerfile
+    environment:
+      ENGINE_HTTP_ADDR: 0.0.0.0:4444
+      ENGINE_DATABASE_URL: *database-url
+      ENGINE_PLATFORM_TOKEN: &platform-token local-platform
+      ENGINE_WATCHER_TOKEN: &watcher-token local-watcher
+      ENGINE_CI_TOKEN: &ci-token local-ci
+      ENGINE_SCHEDULER_TOKEN: &scheduler-token local-scheduler
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [database, control]
+    healthcheck:
+      test: ["CMD", "/engine-api", "-healthcheck"]
+      interval: 3s
+      timeout: 7s
+      retries: 20
+
+  source-watcher:
+    <<: *worker
+    build:
+      context: ./engine
+      dockerfile: source-watcher/Dockerfile
+    command: ["-interval", "15s"]
+    environment:
+      ENGINE_API_URL: http://engine-api:4444
+      ENGINE_WATCHER_TOKEN: *watcher-token
+    depends_on:
+      engine-api:
+        condition: service_healthy
+    networks: [control, outbound]
+
+  registry:
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    image: registry:2.8.3
+    environment:
+      REGISTRY_LOG_ACCESSLOG_DISABLED: "true"
+      REGISTRY_LOG_LEVEL: warn
+    volumes:
+      - ./data/${COMPOSE_PROJECT_NAME}/registry-data:/var/lib/registry
+    networks: [cluster]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5000/v2/"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  k3s:
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    image: *k3s-image
+    privileged: true
+    hostname: openpage-local
+    command:
+      - server
+      - --node-name=openpage-local
+      - --node-ip
+      - *node-ip
+      - --tls-san=k3s
+      - --disable=metrics-server
+      - --snapshotter=native
+    tmpfs:
+      - /run
+      - /var/run
+      - /var/lib/cni
+      - /var/log
+    volumes:
+      - ./data/${COMPOSE_PROJECT_NAME}/k3s-data:/var/lib/rancher/k3s
+      - ./data/${COMPOSE_PROJECT_NAME}/kubelet-data:/var/lib/kubelet
+      - ./data/${COMPOSE_PROJECT_NAME}/k3s-admin:/etc/rancher/k3s
+      - ./infrastructure/local/k3s/registries.yaml:/etc/rancher/k3s/registries.yaml:ro
+    ports:
+      - "127.0.0.1:${OPENPAGE_PROJECTS_PORT:-8080}:80"
+    networks:
+      cluster:
+        ipv4_address: *node-ip
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw=/readyz"]
+      start_period: 30s
+      interval: 5s
+      timeout: 6s
+      retries: 30
+    stop_grace_period: 30s
+
+  cluster-init:
+    # The K3s base image declares these volumes. Bootstrap only needs /admin.
+    tmpfs: [/tmp, /var/log, /var/lib/cni, /var/lib/kubelet, /var/lib/rancher/k3s]
+    build:
+      context: ./infrastructure/local/k3s
+      args:
+        K3S_IMAGE: *k3s-image
+    depends_on:
+      k3s:
+        condition: service_healthy
+      registry:
+        condition: service_healthy
+    volumes:
+      - ./data/${COMPOSE_PROJECT_NAME}/k3s-admin:/admin:ro
+      - ./data/${COMPOSE_PROJECT_NAME}/ci-config:/ci
+      - ./data/${COMPOSE_PROJECT_NAME}/scheduler-config:/scheduler
+      - ./data/${COMPOSE_PROJECT_NAME}/sealed-certificate:/public
+    networks: [cluster]
+
+  ci-adapter:
+    <<: *worker
+    build:
+      context: ./engine
+      dockerfile: ci-adapter/Dockerfile
+    command: ["-kubeconfig", "/run/secrets/kubeconfig", "-interval", "3s"]
+    environment:
+      ENGINE_API_URL: http://engine-api:4444
+      ENGINE_CI_TOKEN: *ci-token
+      CI_LOCAL_REGISTRY: registry:5000
+    depends_on:
+      engine-api:
+        condition: service_healthy
+      cluster-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./data/${COMPOSE_PROJECT_NAME}/ci-config:/run/secrets:ro
+    networks: [control, cluster]
+
+  deploy-scheduler:
+    <<: *worker
+    build:
+      context: ./engine
+      dockerfile: deploy-scheduler/Dockerfile
+    command: ["-interval", "3s"]
+    environment:
+      ENGINE_API_URL: http://engine-api:4444
+      ENGINE_SCHEDULER_TOKEN: *scheduler-token
+      DJANGO_API_URL: http://backend:8000
+      DJANGO_SCHEDULER_TOKEN: &django-token local-django-scheduler
+      SCHEDULER_LOCAL_KUBECONFIG: /run/secrets/kubeconfig
+      XDG_CACHE_HOME: /tmp/cache
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+    depends_on:
+      backend:
+        condition: service_healthy
+      cluster-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./data/${COMPOSE_PROJECT_NAME}/scheduler-config:/run/secrets:ro
+      - ./data/${COMPOSE_PROJECT_NAME}/scheduler-state:/var/lib/openpage/state
+    networks: [control, cluster]
+    stop_grace_period: 30s
+
   backend:
+    pull_policy: build
     build:
       context: ./backend
       target: development
-    env_file: .env
+    command: ["/bin/sh", "/dev-init.sh"]
     environment:
+      DJANGO_DEBUG: "True"
+      DJANGO_DEV_SECRET_KEY_FILE: /var/lib/openpage/django.key
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
+      DJANGO_EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+      DJANGO_SQLITE_PATH: /var/lib/openpage/db.sqlite3
+      DJANGO_MEDIA_ROOT: /var/lib/openpage/media
       S3_ENDPOINT_URL: ""
-    ports: ["8000:8000"]
+      ENGINE_API_URL: http://engine-api:4444
+      ENGINE_PLATFORM_TOKEN: *platform-token
+      DJANGO_SCHEDULER_TOKEN: *django-token
+      PROJECTS_BASE_DOMAIN: localhost
+      SEALED_SECRETS_CERT_PATH: /run/sealed-secrets/cert.pem
+    depends_on:
+      engine-api:
+        condition: service_healthy
+      cluster-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${OPENPAGE_BACKEND_PORT:-8000}:8000"
     volumes:
-      - ./backend:/app
-      - ./data/media:/app/media
-      - ./data/sealed-secrets:/run/sealed-secrets:ro
+      - ./infrastructure/local/backend.sh:/dev-init.sh:ro
+      - ./backend:/app:ro
+      - ./data/${COMPOSE_PROJECT_NAME}/platform-data:/var/lib/openpage
+      - ./data/${COMPOSE_PROJECT_NAME}/sealed-certificate:/run/sealed-secrets:ro
+    networks: [control, web]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/', timeout=3)"]
+      interval: 10s
+      start_period: 30s
+      start_interval: 2s
+      timeout: 5s
+      retries: 10
 
   frontend:
+    pull_policy: build
     build:
       context: ./frontend
       target: development
-    depends_on: [backend]
-    env_file: .env
+    depends_on:
+      backend:
+        condition: service_healthy
     environment:
       VITE_API_PROXY_TARGET: http://backend:8000
-    ports: ["5173:5173"]
+      VITE_PROJECTS_HTTP_PORT: "${OPENPAGE_PROJECTS_PORT:-8080}"
+    ports:
+      - "127.0.0.1:${OPENPAGE_FRONTEND_PORT:-5173}:5173"
     volumes:
-      - ./frontend/src:/app/src
-      - ./frontend/index.html:/app/index.html
+      - ./frontend/src:/app/src:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.js:/app/vite.config.js:ro
+    networks: [web]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/api/health/"]
+      interval: 10s
+      start_period: 15s
+      start_interval: 2s
+      timeout: 5s
+      retries: 5
+
+networks:
+  database:
+    internal: true
+  control:
+    internal: true
+  outbound:
+  web:
+  cluster:
+    ipam:
+      config:
+        - subnet: ${OPENPAGE_CLUSTER_SUBNET:-10.89.23.0/24}
+          ip_range: ${OPENPAGE_CLUSTER_IP_RANGE:-10.89.23.128/25}

@@ -40,6 +40,12 @@ func run(kubeconfig string, interval, apiTimeout, kubeTimeout time.Duration) err
 	if err != nil {
 		return err
 	}
+	engine.localRegistry = os.Getenv("CI_LOCAL_REGISTRY")
+	if engine.localRegistry != "" {
+		if err := checkLocalRegistry(engine.localRegistry); err != nil {
+			return err
+		}
+	}
 	// client-go falls back to the service account when no usable kubeconfig is set.
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	rules.ExplicitPath = kubeconfig
@@ -56,11 +62,13 @@ func run(kubeconfig string, interval, apiTimeout, kubeTimeout time.Duration) err
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	a := adapter{
-		engine: engine,
-		runs:   client.Resource(pipelineRuns).Namespace(namespace),
-		pvcs:   client.Resource(volumeClaims).Namespace(namespace),
-		logger: logger,
+	a := adapter{engine: engine, logger: logger}
+	if engine.localRegistry == "" {
+		a.runs = client.Resource(pipelineRuns).Namespace(namespace)
+		a.pvcs = client.Resource(volumeClaims).Namespace(namespace)
+	} else {
+		a.runs = client.Resource(buildPods).Namespace(namespace)
+		logger.Info("Local Pod builds enabled", "registry", engine.localRegistry)
 	}
 	logger.Info("CI Adapter starting", "namespace", namespace, "interval", interval)
 	a.run(ctx, interval)

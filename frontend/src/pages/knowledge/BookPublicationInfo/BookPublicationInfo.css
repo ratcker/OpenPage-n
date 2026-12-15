@@ -7,10 +7,10 @@
   display: inline-flex;
   align-items: center;
   padding: 0 12px;
-  border: 1px solid #3d3746;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--soft-text);
-  background: #18151d;
+  background: var(--field);
   cursor: pointer;
   font-size: 0.76rem;
   font-weight: 600;
@@ -22,7 +22,7 @@
 }
 
 .book-publication-notice[open] summary {
-  border-color: #7050a5;
+  border-color: var(--input-line);
   color: var(--text);
 }
 
@@ -33,10 +33,10 @@
   right: 0;
   width: min(340px, calc(100vw - 32px));
   padding: 16px;
-  border: 1px solid #49385f;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--soft-text);
-  background: #18141e;
+  background: var(--field);
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
   font-size: 0.76rem;
   line-height: 1.5;
@@ -57,10 +57,10 @@
   display: inline-flex;
   margin-top: 9px;
   padding: 4px 7px;
-  border: 1px solid #594178;
+  border: 1px solid var(--rule);
   border-radius: 999px;
-  color: #d4c2f4;
-  background: #241b31;
+  color: var(--accent);
+  background: var(--state-fill);
   font-size: 0.66rem;
   font-weight: 650;
 }

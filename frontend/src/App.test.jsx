@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
@@ -17,8 +18,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { authorizedRequest, clearSession } from './api/client.js';
 import AuthProvider from './auth/AuthProvider/AuthProvider.jsx';
-import LandingPage from './pages/LandingPage.jsx';
-import RootPage from './pages/RootPage.jsx';
 import {
   jsonResponse,
   mockSession as session,
@@ -84,7 +83,7 @@ describe('авторизация и маршруты', () => {
     expect(await screen.findByRole('heading', { name: 'Войти' })).toBeInTheDocument();
     await fillLoginForm(browser);
 
-    expect(await screen.findByRole('heading', { name: 'Профиль' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Аккаунт' })).toBeInTheDocument();
     expect(screen.getByText(user.name)).toBeInTheDocument();
     expect(screen.getByText(user.email)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Моя библиотека' }))
@@ -94,6 +93,35 @@ describe('авторизация и маршруты', () => {
       credentials: 'include',
       body: JSON.stringify({ email: user.email, password: 'secret-password' }),
     }));
+  });
+
+  it('показывает настройки аккаунта по разделам и сохраняет старый выбор обложки', async () => {
+    const storage = {
+      getItem: vi.fn(() => 'coast'),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+    };
+    vi.stubGlobal('localStorage', storage);
+    mockApi({ '/api/auth/refresh/': () => Promise.resolve(jsonResponse(session)) });
+    const browser = userEvent.setup();
+    renderApp('/profile?section=session');
+
+    expect(await screen.findByRole('heading', { name: 'Управление сессией' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Аккаунт' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'Сессия' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: 'Выйти' })).toBeInTheDocument();
+
+    await browser.click(screen.getByRole('link', { name: 'Личные данные' }));
+    expect(screen.getByRole('link', { name: 'Личные данные' })).toHaveAttribute('aria-current', 'page');
+    const details = screen.getByRole('region', { name: 'Личные данные' });
+    expect(within(details).getByText(user.email)).toBeInTheDocument();
+    expect(within(details).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Выйти' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Обложка' })).not.toBeInTheDocument();
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.clear).not.toHaveBeenCalled();
   });
 
   it('ведёт на /hub после обычного входа', async () => {
@@ -107,7 +135,7 @@ describe('авторизация и маршруты', () => {
     await screen.findByRole('heading', { name: 'Войти' });
     await fillLoginForm(browser);
 
-    expect(await screen.findByRole('heading', { name: 'Расположите свой проект на Опенпейч' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Хаб' })).toBeInTheDocument();
   });
 
   it('оставляет ошибку backend видимой и не создаёт сессию', async () => {
@@ -123,11 +151,13 @@ describe('авторизация и маршруты', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Неверная почта или пароль');
     expect(screen.getByRole('heading', { name: 'Войти' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Профиль' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Аккаунт' })).not.toBeInTheDocument();
   });
 
-  it('очищает frontend-сессию, если logout завершился сетевой ошибкой', async () => {
-    const logoutHandler = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+  it('показывает ошибку выхода и завершает сеанс после подтверждения сервера', async () => {
+    const logoutHandler = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Вы вышли из аккаунта.' }));
     const afterLogoutHandler = vi.fn(() => Promise.resolve(jsonResponse({ ok: true })));
     mockApi({
       '/api/auth/refresh/': () => Promise.resolve(jsonResponse(session)),
@@ -138,10 +168,18 @@ describe('авторизация и маршруты', () => {
 
     renderApp('/profile');
 
-    expect(await screen.findByRole('heading', { name: 'Профиль' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Аккаунт' })).toBeInTheDocument();
     expect(screen.getByText(user.email)).toBeInTheDocument();
+    await browser.click(screen.getByRole('link', { name: 'Сессия' }));
     await browser.click(screen.getByRole('button', { name: 'Выйти' }));
+    const settings = screen.getByRole('region', { name: 'Управление сессией' });
+    expect(await within(settings).findByRole('alert')).toHaveTextContent('Сервер не подтвердил выход');
+    await browser.click(screen.getByRole('link', { name: 'Личные данные' }));
+    expect(screen.getByText(user.email)).toBeInTheDocument();
+    await browser.click(screen.getByRole('link', { name: 'Сессия' }));
 
+    await browser.click(screen.getByRole('button', { name: 'Выйти' }));
+    expect(logoutHandler).toHaveBeenCalledTimes(2);
     expect(await screen.findByRole('heading', { name: 'Войти' })).toBeInTheDocument();
     expect(screen.queryByText(user.email)).not.toBeInTheDocument();
     await authorizedRequest('/after-logout/');
@@ -155,15 +193,14 @@ describe('авторизация и маршруты', () => {
   it('перенаправляет публичный корневой маршрут на /hub без старого интерфейса', async () => {
     renderApp('/', false);
 
-    expect(await screen.findByRole('heading', { name: 'Расположите свой проект на Опенпейч' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Хаб' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Перейти в хаб' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Войти в аккаунт' })).not.toBeInTheDocument();
   });
 
   it('заменяет / в истории при перенаправлении на /hub', async () => {
     const router = createMemoryRouter([
-      { path: '/', element: <RootPage /> },
-      { path: '/hub', element: <h1>Хаб после перенаправления</h1> },
+      { path: '*', element: <App /> },
       { path: '/before', element: <h1>Предыдущая страница</h1> },
     ], {
       initialEntries: ['/before', '/'],
@@ -171,7 +208,7 @@ describe('авторизация и маршруты', () => {
     });
     render(<RouterProvider router={router} />);
 
-    expect(await screen.findByRole('heading', { name: 'Хаб после перенаправления' }))
+    expect(await screen.findByRole('heading', { name: 'Хаб' }))
       .toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/hub');
 
@@ -180,26 +217,37 @@ describe('авторизация и маршруты', () => {
       .toBeInTheDocument();
   });
 
-  it('сохраняет старую визуальную заготовку без двух CTA-кнопок', () => {
-    const view = render(
-      <MemoryRouter>
-        <LandingPage />
-      </MemoryRouter>,
-    );
+  it('перенаправляет неизвестный адрес на публичный хаб', async () => {
+    renderApp('/missing-page', false);
 
-    expect(view.container.querySelector('.landing')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Перейти в хаб' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Войти в аккаунт' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Хаб' })).toBeInTheDocument();
+  });
+
+  it('сохраняет выбор темы и выделяет открытый раздел', async () => {
+    const browser = userEvent.setup();
+    const storage = { setItem: vi.fn() };
+    vi.stubGlobal('localStorage', storage);
+    renderApp('/hub', false);
+    const toggle = screen.getByRole('button', { name: 'Светлая тема' });
+    expect(toggle.textContent).toBe('');
+    expect(toggle.querySelector('svg')).toBeInTheDocument();
+    await browser.click(toggle);
+    expect(document.documentElement.dataset.palette).toBe('sage');
+    expect(storage.setItem).toHaveBeenCalledWith('openpage.stroke-final-theme', 'sage');
+    expect(screen.getByRole('link', { name: 'Хаб' })).toHaveAttribute('aria-current', 'page');
+    await browser.click(screen.getByRole('button', { name: 'Тёмная тема' }));
+    expect(document.documentElement.dataset.palette).toBe('graphite');
+    delete document.documentElement.dataset.palette;
   });
 
   it('оставляет /hub публичным', () => {
     renderApp('/hub', false);
 
-    expect(screen.getByRole('heading', { name: 'Расположите свой проект на Опенпейч' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'На лендинг' })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('heading', { name: 'Хаб' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'ОпенПейч, хаб' })).toHaveAttribute('href', '/');
     expect(screen.getByRole('link', { name: 'Хаб' })).toHaveAttribute('href', '/hub');
-    expect(screen.getByRole('link', { name: 'Разместить проект' })).toHaveAttribute('href', '/projects/new');
-    expect(screen.getByRole('link', { name: 'Мои проекты' })).toHaveAttribute('href', '/projects');
+    expect(screen.getByRole('link', { name: 'Новый проект' })).toHaveAttribute('href', '/projects/new');
+    expect(within(screen.getByRole('region', { name: 'Хаб' })).getByRole('link', { name: 'Мои проекты' })).toHaveAttribute('href', '/projects');
   });
 
   it.each(['/projects', '/projects/new'])('защищает маршрут %s', async (path) => {
@@ -210,7 +258,7 @@ describe('авторизация и маршруты', () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/projects/');
   });
 
-  it('открывает Базу знаний из каталога, сохраняя карточку будущих сервисов', async () => {
+  it('открывает Базу знаний из каталога сервисов', async () => {
     const emptyPage = {
       count: 0,
       next: null,
@@ -226,14 +274,17 @@ describe('авторизация и маршруты', () => {
     const browser = userEvent.setup();
     renderApp('/hub');
 
-    expect(screen.getByText('Готовим новые сервисы.')).toBeInTheDocument();
+    const catalog = screen.getByRole('region', { name: 'Сервисы' });
+    expect(within(catalog).getAllByRole('link')).toHaveLength(3);
+    expect(within(catalog).getByRole('link', { name: 'Моя библиотека' })).toHaveAttribute('href', '/knowledge/library');
+    expect(within(catalog).getByRole('link', { name: 'Статьи' })).toHaveAttribute('href', '/knowledge?tab=articles');
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/auth/refresh/',
         expect.anything(),
       );
     });
-    await browser.click(screen.getByRole('link', { name: /База знаний/ }));
+    await browser.click(within(catalog).getByRole('link', { name: 'Книги' }));
 
     expect(await screen.findByRole('heading', { name: 'База знаний' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Книги' })).toHaveAttribute('aria-selected', 'true');
@@ -254,7 +305,7 @@ describe('авторизация и маршруты', () => {
     renderApp('/knowledge');
 
     expect(await screen.findByRole('heading', { name: 'База знаний' })).toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: 'Публичный каталог' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Публичные книги' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Войти' })).not.toBeInTheDocument();
 
     const requestedPaths = fetchMock.mock.calls.map(([path]) => path);
@@ -385,7 +436,7 @@ describe('авторизация и маршруты', () => {
     await browser.type(screen.getByLabelText('Код подтверждения'), '123456');
     await browser.click(screen.getByRole('button', { name: 'Подтвердить' }));
 
-    expect(await screen.findByRole('heading', { name: 'Расположите свой проект на Опенпейч' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Хаб' })).toBeInTheDocument();
     expect(verifyHandler).toHaveBeenCalledWith(expect.objectContaining({
       body: JSON.stringify({ email: user.email, code: '123456' }),
     }));

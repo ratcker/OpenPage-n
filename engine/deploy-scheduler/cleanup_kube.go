@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -217,18 +214,12 @@ func field(obj *unstructured.Unstructured, path ...string) string {
 func cleanupFile(id string) string { return "cleanup-" + id + ".json" }
 
 func loadInventory(dir, name string) (*storageInventory, error) {
-	f, err := os.Open(filepath.Join(dir, name))
+	var inventory storageInventory
+	err := readState(dir, name, 1<<20, &inventory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, errors.New("could not read storage inventory")
-	}
-	defer f.Close()
-	var inventory storageInventory
-	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
-	if decoder.Decode(&inventory) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
-		inventory.PVs == nil || inventory.Volumes == nil {
+	if err != nil || inventory.PVs == nil || inventory.Volumes == nil {
 		return nil, errors.New("invalid storage inventory")
 	}
 	return &inventory, nil

@@ -29,6 +29,13 @@ function mockProjects(get, post = vi.fn()) {
   return fetchMock;
 }
 
+function projectList(items, domain) {
+  const response = jsonResponse(items);
+  response.headers.set('X-Projects-Registration-Available', domain ? 'true' : 'false');
+  if (domain) response.headers.set('X-Projects-Base-Domain', domain);
+  return response;
+}
+
 function renderPage(path = '/projects') {
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -52,11 +59,26 @@ afterEach(() => {
   cleanup();
   clearSession();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('Мои проекты', () => {
+  it('показывает один и тот же локальный HTTP-адрес в форме и списке проектов', async () => {
+    vi.stubEnv('VITE_PROJECTS_HTTP_PORT', '8080');
+    const localProject = { ...project, domain: 'xn--e1afmkfd.localhost' };
+    const get = vi.fn()
+      .mockResolvedValueOnce(projectList([], 'localhost'))
+      .mockResolvedValueOnce(projectList([localProject], 'localhost'));
+    mockProjects(get);
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    expect(screen.getByText('http://пример.localhost:8080')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('link', { name: 'Отмена' }));
+    expect(await screen.findByText('http://пример.localhost:8080')).toBeInTheDocument();
+  });
+
   it('показывает пустое состояние и открывает отдельную форму', async () => {
     const fetchMock = mockProjects(() => Promise.resolve(jsonResponse([])));
     const browser = userEvent.setup();
@@ -95,6 +117,7 @@ describe('Мои проекты', () => {
     const writeText = vi.spyOn(navigator.clipboard, 'writeText');
     renderPage();
 
+    await browser.click(await screen.findByText('Технические сведения'));
     expect(await screen.findByText(project.id)).toBeInTheDocument();
     await browser.click(screen.getByRole('button', { name: 'Копировать UUID' }));
     expect(writeText).toHaveBeenCalledWith(project.id);
@@ -193,20 +216,54 @@ describe('Создание проекта', () => {
     ['Demo', 'demo'],
     ['xn--e1afmkfd', 'пример'],
   ])('показывает адрес для поддомена %s без UUID', async (input, label) => {
-    mockProjects(() => Promise.resolve(jsonResponse([])));
+    mockProjects(() => Promise.resolve(projectList([], 'projects.example.org')));
     renderPage('/projects/new');
 
     const subdomain = await screen.findByLabelText('Поддомен');
     fireEvent.change(subdomain, { target: { value: input } });
-    expect(screen.getByText(`https://${label}.опенпейч.рф`)).toBeInTheDocument();
+    expect(screen.getByText(`https://${label}.projects.example.org`)).toBeInTheDocument();
     expect(screen.queryByText(/UUID/)).not.toBeInTheDocument();
+  });
+
+  it('не подставляет адрес другого стенда, если API не передал базовый домен', async () => {
+    mockProjects(() => Promise.resolve(jsonResponse([])));
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    expect(screen.getByText('—')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Создать проект' })).toBeEnabled();
+  });
+
+  it('предлагает повторить проверку, если на сервере не настроена регистрация', async () => {
+    const get = vi.fn()
+      .mockResolvedValueOnce(projectList([], null))
+      .mockResolvedValueOnce(jsonResponse({}, 503))
+      .mockResolvedValueOnce(projectList([], 'projects.example.org'));
+    const post = vi.fn();
+    mockProjects(get, post);
+    const browser = userEvent.setup();
+    renderPage('/projects/new');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Создание проектов временно недоступно');
+    await fillRequiredFields();
+    const submit = screen.getByRole('button', { name: 'Создать проект' });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(screen.getByRole('form', { name: 'Создание проекта' }));
+    expect(post).not.toHaveBeenCalled();
+    await browser.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось проверить наличие проекта');
+    expect(submit).toBeDisabled();
+    await browser.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(submit).toBeEnabled();
+    expect(screen.getByLabelText('Название проекта')).toHaveValue(project.name);
+    expect(screen.getByText('https://пример.projects.example.org')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Поддомен'), { target: { value: 'я'.repeat(60) } });
+    expect(screen.getByText('—')).toBeInTheDocument();
   });
 
   it('отправляет только включённые сервисы, шифруемые значения и параметры по контракту API', async () => {
     let finish;
     const post = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
     const get = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(jsonResponse([])))
+      .mockImplementationOnce(() => Promise.resolve(projectList([], 'xn--e1afmkfd.xn--p1ai')))
       .mockImplementationOnce(() => Promise.resolve(jsonResponse([project])));
     mockProjects(get, post);
     const storage = vi.spyOn(Storage.prototype, 'setItem');
@@ -214,7 +271,7 @@ describe('Создание проекта', () => {
     renderPage('/projects/new');
     await fillRequiredFields();
 
-    expect(screen.getByText('https://пример.опенпейч.рф')).toBeInTheDocument();
+    expect(screen.getByText('https://пример.пример.рф')).toBeInTheDocument();
     expect(screen.getByText('Адрес проекта')).toBeInTheDocument();
     expect(screen.getByText('openpage')).toBeInTheDocument();
     await browser.click(screen.getByRole('checkbox', { name: 'Frontend' }));
@@ -223,6 +280,7 @@ describe('Создание проекта', () => {
     fireEvent.change(service.getByLabelText('Dockerfile'), { target: { value: 'api/Dockerfile' } });
     fireEvent.change(service.getByLabelText('Контекст сборки'), { target: { value: 'api' } });
     fireEvent.change(service.getByLabelText('Порт'), { target: { value: '3000' } });
+    await browser.click(screen.getByText('Дополнительные настройки'));
     await browser.click(screen.getByRole('checkbox', { name: 'Включить PostgreSQL' }));
     await browser.click(screen.getByRole('button', { name: 'Добавить переменную' }));
     await browser.click(screen.getByRole('button', { name: 'Добавить переменную' }));
@@ -271,13 +329,43 @@ describe('Создание проекта', () => {
     await browser.click(screen.getByRole('checkbox', { name: 'Frontend' }));
     expect(within(screen.getByRole('group', { name: 'Настройки Frontend' })).getByLabelText('Dockerfile'))
       .toHaveValue('web/Dockerfile');
+    await browser.click(screen.getByText('Дополнительные настройки'));
     await browser.click(screen.getByRole('button', { name: 'Добавить переменную' }));
     await browser.click(screen.getByRole('button', { name: 'Добавить секрет' }));
+    expect(screen.getByLabelText('Ключ (секрет 1)')).toHaveFocus();
     fireEvent.change(screen.getByLabelText('Ключ (переменная 1)'), { target: { value: 'DUPLICATE' } });
     fireEvent.change(screen.getByLabelText('Ключ (секрет 1)'), { target: { value: 'DUPLICATE' } });
+    const summary = screen.getByText('Дополнительные настройки');
+    await browser.click(summary);
+    expect(summary.parentElement).not.toHaveAttribute('open');
     await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
     expect(screen.getByRole('alert')).toHaveTextContent('должны быть уникальными');
+    expect(summary.parentElement).toHaveAttribute('open');
+    expect(screen.getByLabelText('Ключ (секрет 1)')).toHaveFocus();
+    expect(screen.getByLabelText('Ключ (секрет 1)')).toHaveAccessibleDescription(/должны быть уникальными/);
+    await browser.keyboard('2');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await browser.click(screen.getByRole('button', { name: 'Убрать (секрет 1)' }));
+    expect(screen.getByRole('button', { name: 'Добавить секрет' })).toHaveFocus();
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('показывает вложенную ошибку API и открывает настройки PostgreSQL', async () => {
+    const post = () => Promise.resolve(jsonResponse({
+      config: { postgresql: { enabled: ['Не удалось включить PostgreSQL.'] } },
+    }, 400));
+    mockProjects(() => Promise.resolve(jsonResponse([])), post);
+    const browser = userEvent.setup();
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    const summary = screen.getByText('Дополнительные настройки');
+    await browser.click(summary);
+    await browser.click(screen.getByRole('checkbox', { name: 'Включить PostgreSQL' }));
+    await browser.click(summary);
+    await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось включить PostgreSQL.');
+    expect(screen.getByRole('alert')).toHaveFocus();
+    expect(summary.parentElement).toHaveAttribute('open');
   });
 
   it('привязывает ошибки API и конфликт к полям формы', async () => {
@@ -291,9 +379,11 @@ describe('Создание проекта', () => {
     await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Нужен публичный HTTPS-адрес.');
     expect(screen.getByLabelText('URL репозитория')).toHaveAccessibleDescription('Нужен публичный HTTPS-адрес.');
+    expect(screen.getByLabelText('URL репозитория')).toHaveFocus();
     await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Этот поддомен уже занят.');
     expect(screen.getByLabelText('Поддомен')).toHaveAccessibleDescription('Этот поддомен уже занят.');
+    expect(screen.getByLabelText('Поддомен')).toHaveFocus();
   });
 
   it('возвращает в список после 503 с сохранённым проектом', async () => {

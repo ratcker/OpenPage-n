@@ -2,27 +2,24 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
-	"os"
-	"path/filepath"
 	"time"
 
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
-type gitOps interface {
+type publicationWriter interface {
 	Write(context.Context, string, []generator.Manifest) error
 	MatchesRemote(context.Context, string, []generator.Manifest) (bool, error)
 }
 
 type scheduler struct {
 	engine, django            *apiClient
-	writer                    gitOps
+	writer                    publicationWriter
 	cleanup                   cleanupWorker
 	chart, stateDir           string
 	renderTimeout, gitTimeout time.Duration
@@ -43,18 +40,11 @@ func (s scheduler) run(ctx context.Context, interval time.Duration) {
 }
 
 func (s scheduler) poll(ctx context.Context, interval time.Duration, reconcile func(context.Context) error) {
-	for ctx.Err() == nil {
+	wait.UntilWithContext(ctx, func(ctx context.Context) {
 		if err := reconcile(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Warn("scheduler will retry", "error", err)
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
+	}, interval)
 }
 
 func (s scheduler) reconcile(ctx context.Context) error {
@@ -99,13 +89,13 @@ func (s scheduler) recover(ctx context.Context, d delivery) error {
 		if d.Config.PostgreSQL.Enabled {
 			auth, err := s.django.authorize(ctx, d)
 			if err != nil || auth.PostgreSQL == nil {
-				return s.beforeWriteError(ctx, d, "Django PostgreSQL configuration unavailable")
+				return s.finish(ctx, d, "pending", "Django PostgreSQL configuration unavailable", false)
 			}
 			pg = auth.PostgreSQL
 		}
 		manifests, err = s.render(ctx, d, pg)
 		if err != nil {
-			return s.beforeWriteError(ctx, d, "could not reconstruct release manifests")
+			return s.finish(ctx, d, "pending", "could not reconstruct release manifests", false)
 		}
 	}
 	matches, err := s.matchesRemote(ctx, d, manifests)
@@ -121,7 +111,7 @@ func (s scheduler) recover(ctx context.Context, d delivery) error {
 		return err
 	}
 	if !d.IsCurrent {
-		return s.supersedeAfterMismatch(ctx, d)
+		return s.resolveMismatch(ctx, d, manifests)
 	}
 	if !d.ProjectEnabled {
 		return s.finish(ctx, d, "pending", "project is disabled", hadSaved && !s.exclusiveProjectPaths)
@@ -174,14 +164,18 @@ func (s scheduler) prepareAndPublish(ctx context.Context, d delivery, saved []ge
 			// This code has yet to call Write for the newly prepared attempt.
 			return s.finish(ctx, d, "superseded", "", false)
 		}
-		return s.supersedeAfterMismatch(ctx, d)
+		return s.resolveMismatch(ctx, d, manifests)
 	}
 	if !d.ProjectEnabled {
 		return s.finish(ctx, d, "pending", "project is disabled", requireCurrent)
 	}
 
+	return s.publish(ctx, d, manifests)
+}
+
+func (s scheduler) publish(ctx context.Context, d delivery, manifests []generator.Manifest) error {
 	writeCtx, cancel := context.WithTimeout(ctx, s.gitTimeout)
-	err = s.writer.Write(writeCtx, d.ProjectID, manifests)
+	err := s.writer.Write(writeCtx, d.ProjectID, manifests)
 	cancel()
 	if err == nil {
 		return s.finish(ctx, d, "published", "", false)
@@ -190,10 +184,10 @@ func (s scheduler) prepareAndPublish(ctx context.Context, d delivery, saved []ge
 		return ctx.Err()
 	}
 
-	s.logger.Warn("GitOps write did not confirm success", "delivery", d.ID, "error", err)
+	s.logger.Warn("publication did not confirm success", "delivery", d.ID, "error", err)
 	matches, err := s.matchesRemote(ctx, d, manifests)
 	if err != nil {
-		return fmt.Errorf("check ambiguous GitOps write for %s: %w", d.ID, err)
+		return fmt.Errorf("check ambiguous publication for %s: %w", d.ID, err)
 	}
 	if matches {
 		return s.finish(ctx, d, "published", "", false)
@@ -203,22 +197,24 @@ func (s scheduler) prepareAndPublish(ctx context.Context, d delivery, saved []ge
 		return err
 	}
 	if !d.IsCurrent {
-		return s.supersedeAfterMismatch(ctx, d)
+		return s.resolveMismatch(ctx, d, manifests)
 	}
-	return s.finish(ctx, d, "pending", "GitOps write failed", !s.exclusiveProjectPaths)
+	return s.finish(ctx, d, "pending", "release publication failed", !s.exclusiveProjectPaths)
 }
 
-func (s scheduler) beforeWriteError(ctx context.Context, d delivery, message string) error {
-	// A missing record means this attempt could not have called Write.
-	// Engine can defer it, or supersede it if the revision is already stale.
-	return s.finish(ctx, d, "pending", message, false)
-}
-
-func (s scheduler) supersedeAfterMismatch(ctx context.Context, d delivery) error {
-	if !s.exclusiveProjectPaths {
-		return fmt.Errorf("delivery %s is stale and prior publication cannot be ruled out", d.ID)
+func (s scheduler) resolveMismatch(ctx context.Context, d delivery, manifests []generator.Manifest) error {
+	if s.exclusiveProjectPaths {
+		return s.finish(ctx, d, "superseded", "", false)
 	}
-	return s.finish(ctx, d, "superseded", "", false)
+	// The next delivery will replace attempt.json. Preserve this evidence first,
+	// including when an earlier PATCH succeeded but its response was lost.
+	name := "review-" + d.ID + "-" + d.AttemptID + ".json"
+	record := savedAttempt{d.ID, d.Attempts, d.AttemptID, manifests}
+	if err := saveState(s.stateDir, name, record); err != nil {
+		return fmt.Errorf("archive ambiguous delivery %s: %w", d.ID, err)
+	}
+	s.logger.Warn("stale GitOps publication needs review", "project", d.ProjectID, "delivery", d.ID, "record", name)
+	return s.finish(ctx, d, "review", "", false)
 }
 
 func (s scheduler) refresh(ctx context.Context, d delivery) (delivery, error) {
@@ -254,67 +250,4 @@ func (s scheduler) matchesRemote(ctx context.Context, d delivery, manifests []ge
 	gitCtx, cancel := context.WithTimeout(ctx, s.gitTimeout)
 	defer cancel()
 	return s.writer.MatchesRemote(gitCtx, d.ProjectID, manifests)
-}
-
-type savedAttempt struct {
-	DeliveryID string               `json:"delivery_id"`
-	Attempt    int64                `json:"attempt"`
-	AttemptID  string               `json:"attempt_id"`
-	Manifests  []generator.Manifest `json:"manifests"`
-}
-
-const attemptFile = "attempt.json"
-
-func (s scheduler) loadAttempt(d delivery) ([]generator.Manifest, error) {
-	f, err := os.Open(filepath.Join(s.stateDir, attemptFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var saved savedAttempt
-	decoder := json.NewDecoder(io.LimitReader(f, 32<<20))
-	if decoder.Decode(&saved) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-		return nil, errors.New("invalid saved manifest record")
-	}
-	if saved.DeliveryID != d.ID || saved.Attempt != d.Attempts || saved.AttemptID != d.AttemptID {
-		return nil, nil
-	}
-	if len(saved.Manifests) == 0 {
-		return nil, errors.New("saved manifest record is empty")
-	}
-	return saved.Manifests, nil
-}
-
-func (s scheduler) saveAttempt(d delivery, manifests []generator.Manifest) error {
-	return saveState(s.stateDir, attemptFile, savedAttempt{d.ID, d.Attempts, d.AttemptID, manifests})
-}
-
-func saveState(dir, name string, value any) error {
-	f, err := os.CreateTemp(dir, ".state-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err := json.NewEncoder(f).Encode(value); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
-		return err
-	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
 }

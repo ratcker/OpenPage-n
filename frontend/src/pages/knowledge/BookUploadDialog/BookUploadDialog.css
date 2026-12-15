@@ -13,7 +13,7 @@
   max-height: calc(100dvh - 48px);
   padding: 30px;
   overflow-y: auto;
-  border: 1px solid #3b3544;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   background: var(--surface);
 }
@@ -53,7 +53,7 @@
   border-radius: 8px;
   outline: none;
   color: var(--text);
-  background: #100e15;
+  background: var(--field);
   font: inherit;
   font-size: 0.85rem;
 }
@@ -79,7 +79,7 @@
   border: 0;
   border-radius: 6px;
   color: var(--soft-text);
-  background: #2a2037;
+  background: var(--state-fill);
   cursor: pointer;
 }
 
@@ -94,9 +94,9 @@
   gap: 10px;
   margin: 0;
   padding: 16px;
-  border: 1px solid #49385f;
+  border: 1px solid var(--rule);
   border-radius: 8px;
-  background: #15111b;
+  background: var(--field);
 }
 
 .book-publication-rights legend {
@@ -114,7 +114,7 @@
   padding: 11px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: #100e15;
+  background: var(--field);
   cursor: pointer;
 }
 
@@ -149,7 +149,7 @@
   padding: 11px 13px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: #18141e;
+  background: var(--field);
 }
 
 .book-metadata-options {
@@ -160,16 +160,16 @@
 .book-preview-note {
   margin: 0;
   padding: 11px 13px;
-  border: 1px solid #3d3449;
+  border: 1px solid var(--rule);
   border-radius: 7px;
   color: var(--muted-text);
-  background: #18141e;
+  background: var(--field);
   font-size: 0.76rem;
   line-height: 1.45;
 }
 
 .book-preview-status {
-  color: #c9b6ef;
+  color: var(--accent);
 }
 
 .book-form-cover-preview {
@@ -179,7 +179,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #100e15;
+  background: var(--field);
 }
 
 .book-form-cover-preview img {
@@ -188,7 +188,7 @@
   display: block;
   object-fit: contain;
   border-radius: 4px;
-  background: #18141e;
+  background: var(--field);
 }
 
 .book-form-cover-preview span {
@@ -206,10 +206,10 @@
 .book-upload-error {
   margin: 0;
   padding: 11px 13px;
-  border: 1px solid #59383f;
+  border: 1px solid var(--error-line);
   border-radius: 7px;
-  color: #efb7bb;
-  background: #211419;
+  color: var(--error);
+  background: var(--error-bg);
   font-size: 0.76rem;
   line-height: 1.45;
 }
@@ -224,10 +224,10 @@
 .book-upload-actions > button {
   min-height: 40px;
   padding: 0 16px;
-  border: 1px solid #3a3542;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--soft-text);
-  background: #18151d;
+  background: var(--field);
   cursor: pointer;
   font-size: 0.8rem;
   font-weight: 600;
@@ -239,7 +239,7 @@
 }
 
 .book-upload-actions .primary-button {
-  border-color: #8050e7;
-  color: #fff;
+  border-color: var(--accent);
+  color: var(--primary-ink);
   background: var(--accent-dark);
 }

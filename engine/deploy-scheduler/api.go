@@ -1,19 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/apiclient"
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 const (
@@ -21,8 +18,6 @@ const (
 	deletionsPath  = "/internal/v1/scheduler/deletions"
 	authorizePath  = "/api/internal/deployments/authorize/"
 )
-
-var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 var cleanupSteps = [...]string{"gitops", "argocd", "namespace", "ghcr"}
 
@@ -35,7 +30,7 @@ type projectDeletion struct {
 
 func (d projectDeletion) valid() bool {
 	n := len(d.CompletedSteps)
-	if !uuidPattern.MatchString(d.ID) || d.CompletedSteps == nil || n > len(cleanupSteps) ||
+	if !validate.UUID(d.ID) || d.CompletedSteps == nil || n > len(cleanupSteps) ||
 		!slices.Equal(d.CompletedSteps, cleanupSteps[:n]) {
 		return false
 	}
@@ -102,24 +97,15 @@ type authorization struct {
 }
 
 type apiClient struct {
-	baseURL string
-	token   string
-	http    http.Client
+	*apiclient.Client
 }
 
 func newAPIClient(baseURL, token string, timeout time.Duration) (*apiClient, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.Hostname() == "" || u.User != nil || strings.ContainsAny(baseURL, "?#") {
-		return nil, errors.New("API address must be HTTP or HTTPS without credentials, query or fragment")
+	client, err := apiclient.New(baseURL, token, timeout)
+	if err != nil {
+		return nil, err
 	}
-	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) {
-		return nil, errors.New("API token must contain printable ASCII without spaces")
-	}
-	return &apiClient{baseURL: strings.TrimRight(baseURL, "/"), token: token, http: http.Client{
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	return &apiClient{client}, nil
 }
 
 func (c *apiClient) deliveries(ctx context.Context) ([]delivery, error) {
@@ -133,8 +119,8 @@ func (c *apiClient) deliveries(ctx context.Context) ([]delivery, error) {
 	publishing := false
 	seen := make(map[string]bool, len(result))
 	for _, d := range result {
-		if !uuidPattern.MatchString(d.ID) || !uuidPattern.MatchString(d.ProjectID) || d.Attempts < 0 ||
-			(d.Attempts > 0 && !uuidPattern.MatchString(d.AttemptID)) ||
+		if !validate.UUID(d.ID) || !validate.UUID(d.ProjectID) || d.Attempts < 0 ||
+			(d.Attempts > 0 && !validate.UUID(d.AttemptID)) ||
 			(d.Attempts == 0 && d.AttemptID != "") || seen[d.ID] {
 			return nil, errors.New("Engine API returned an invalid delivery")
 		}
@@ -172,7 +158,7 @@ func (c *apiClient) patch(ctx context.Context, d delivery, input deliveryPatch) 
 	switch input.Status {
 	case "publishing":
 		switch result.Status {
-		case "publishing", "pending", "published", "superseded":
+		case "publishing", "pending", "published", "superseded", "review":
 			return result, nil
 		}
 	case "pending":
@@ -202,28 +188,9 @@ func (c *apiClient) authorize(ctx context.Context, d delivery) (authorization, e
 }
 
 func (c *apiClient) request(ctx context.Context, method, path string, payload, dst any, strict bool) error {
-	var body []byte
-	if payload != nil {
-		var err error
-		body, err = json.Marshal(payload)
-		if err != nil {
-			return errors.New("could not encode API request")
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+	resp, err := c.Do(ctx, method, path, payload, nil)
 	if err != nil {
-		return errors.New("could not construct API request")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("API request failed or timed out")
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -233,18 +200,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, payload, d
 	if strict {
 		maxSize = 64 << 10
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
-	if err != nil || int64(len(data)) > maxSize {
-		return errors.New("could not read API response")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if strict {
-		decoder.DisallowUnknownFields()
-	}
-	if decoder.Decode(dst) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-		return errors.New("invalid API response")
-	}
-	return nil
+	return apiclient.ReadJSON(resp.Body, dst, maxSize, strict)
 }
 
 func newAttemptID() (string, error) {

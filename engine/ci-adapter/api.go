@@ -1,25 +1,19 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
-	"regexp"
-	"strings"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/apiclient"
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 const buildsPath = "/internal/v1/ci/builds"
 
-var (
-	uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-	shaPattern  = regexp.MustCompile("^([0-9a-f]{40}|[0-9a-f]{64})$")
-)
+var ()
 
 type serviceConfig struct {
 	Dockerfile string `json:"dockerfile"`
@@ -28,10 +22,11 @@ type serviceConfig struct {
 
 type build struct {
 	buildState
-	ProjectID string `json:"project_id"`
-	RepoURL   string `json:"repo_url"`
-	SHA       string `json:"sha"`
-	Config    struct {
+	localRegistry string
+	ProjectID     string `json:"project_id"`
+	RepoURL       string `json:"repo_url"`
+	SHA           string `json:"sha"`
+	Config        struct {
 		Services map[string]serviceConfig `json:"services"`
 	} `json:"config_snapshot"`
 }
@@ -54,25 +49,16 @@ type buildPatch struct {
 }
 
 type engineClient struct {
-	baseURL string
-	token   string
-	http    http.Client
+	localRegistry string
+	api           *apiclient.Client
 }
 
 func newEngineClient(baseURL, token string, timeout time.Duration) (*engineClient, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.Hostname() == "" || u.User != nil || strings.ContainsAny(baseURL, "?#") {
-		return nil, errors.New("ENGINE_API_URL must be an HTTP or HTTPS URL without credentials, query or fragment")
+	api, err := apiclient.New(baseURL, token, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("ENGINE_API_URL / ENGINE_CI_TOKEN: %w", err)
 	}
-	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) {
-		return nil, errors.New("ENGINE_CI_TOKEN must contain printable ASCII without spaces")
-	}
-	return &engineClient{baseURL: strings.TrimRight(baseURL, "/"), token: token,
-		http: http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}},
-	}, nil
+	return &engineClient{api: api}, nil
 }
 
 func (c *engineClient) nextBuild(ctx context.Context) (*build, error) {
@@ -87,16 +73,13 @@ func (c *engineClient) nextBuild(ctx context.Context) (*build, error) {
 			return nil, err
 		}
 	}
+	b.localRegistry = c.localRegistry
 	return &b, b.validate()
 }
 
 func (c *engineClient) patch(ctx context.Context, b *build, patch buildPatch) error {
-	data, err := json.Marshal(patch)
-	if err != nil {
-		return err
-	}
 	var state buildState
-	found, err := c.request(ctx, http.MethodPatch, buildsPath+"/"+b.ID, data, &state)
+	found, err := c.request(ctx, http.MethodPatch, buildsPath+"/"+b.ID, patch, &state)
 	if err != nil {
 		return err
 	}
@@ -125,34 +108,18 @@ func containsEntries[V comparable](actual, expected map[string]V) bool {
 	return true
 }
 
-func (c *engineClient) request(ctx context.Context, method, path string, body []byte, dst any) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+func (c *engineClient) request(ctx context.Context, method, path string, payload, dst any) (bool, error) {
+	resp, err := c.api.Do(ctx, method, path, payload, nil)
 	if err != nil {
-		return false, errors.New("could not construct Engine API request")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return false, errors.New("Engine API request timed out")
-		}
-		return false, errors.New("could not reach Engine API")
+		return false, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNoContent:
 		return false, nil
 	case http.StatusOK:
-		const limit = 64 << 10
-		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		if err != nil || len(data) > limit || json.Unmarshal(data, dst) != nil {
-			return false, errors.New("invalid Engine API response")
+		if err := apiclient.ReadJSON(resp.Body, dst, 64<<10, false); err != nil {
+			return false, err
 		}
 		return true, nil
 	default:
@@ -160,15 +127,20 @@ func (c *engineClient) request(ctx context.Context, method, path string, body []
 	}
 }
 
+func (b *build) repository(service string) string {
+	if b.localRegistry != "" {
+		return b.localRegistry + "/openpage/" + b.ProjectID + "-" + service
+	}
+	return imageRepository(b.ProjectID, service)
+}
+
 func (b *build) validate() error {
-	if !uuidPattern.MatchString(b.ID) || !uuidPattern.MatchString(b.ProjectID) ||
-		!shaPattern.MatchString(b.SHA) || b.Status != "running" ||
+	if !validate.UUID(b.ID) || !validate.UUID(b.ProjectID) ||
+		!validate.SHA(b.SHA) || b.Status != "running" ||
 		b.PipelineRuns == nil || b.ImageDigests == nil || b.Cleanup == nil {
 		return errors.New("invalid running build from Engine API")
 	}
-	repo, err := url.Parse(b.RepoURL)
-	if err != nil || repo.Scheme != "https" || repo.Hostname() == "" || repo.User != nil ||
-		repo.Path == "" || strings.ContainsAny(b.RepoURL, "?#") || len(b.Config.Services) == 0 {
+	if !validate.RepositoryURL(b.RepoURL) || len(b.Config.Services) == 0 {
 		return errors.New("invalid repository or service snapshot")
 	}
 	for service, config := range b.Config.Services {
@@ -187,7 +159,7 @@ func (b *build) validate() error {
 		}
 	}
 	for service, ref := range b.ImageDigests {
-		if b.PipelineRuns[service] == "" || !validImageReference(ref, imageRepository(b.ProjectID, service)) {
+		if b.PipelineRuns[service] == "" || !validImageReference(ref, b.repository(service)) {
 			return errors.New("invalid stored image reference")
 		}
 	}

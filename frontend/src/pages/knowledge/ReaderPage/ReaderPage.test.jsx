@@ -317,6 +317,87 @@ describe('ReaderPage', () => {
     }));
   });
 
+  it('не заменяет закладку первой страницей при ошибке чтения, предлагает повторить', async () => {
+    const progressReadHandler = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Временная ошибка' }, 503))
+      .mockResolvedValueOnce(jsonResponse({
+        reading_location: { type: 'pdf', page: 10 },
+        reading_percentage: '50.00',
+      }));
+    const progressHandler = vi.fn();
+    mockReaderApi({ progressReadHandler, progressHandler });
+    const view = renderReader('authenticated');
+
+    expect(await screen.findByRole('heading', { name: 'Не удалось загрузить закладку.' }))
+      .toBeInTheDocument();
+    expect(rendererMocks.pdf).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('PDF page: 10')).toBeInTheDocument();
+    view.unmount();
+    expect(progressHandler).not.toHaveBeenCalled();
+  });
+
+  it('отменяет отложенную запись при быстром возврате на сохранённую страницу', async () => {
+    const progressHandler = vi.fn();
+    mockReaderApi({
+      savedProgress: { reading_location: { page: 10, type: 'pdf' }, reading_percentage: '50.00' },
+      progressHandler,
+    });
+    const view = renderReader('authenticated');
+    await screen.findByText('PDF page: 10');
+    const { onPositionChange } = rendererMocks.pdf.mock.calls.at(-1)[0];
+    vi.useFakeTimers();
+    await act(async () => {
+      onPositionChange({ reading_location: { type: 'pdf', page: 11 }, reading_percentage: 55 });
+      await vi.advanceTimersByTimeAsync(4500);
+      onPositionChange({ reading_location: { type: 'pdf', page: 10 }, reading_percentage: 50 });
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    view.unmount();
+    expect(progressHandler).not.toHaveBeenCalled();
+  });
+
+  it('дожидается начатой записи перед сохранением последней позиции при уходе', async () => {
+    let finish;
+    const progressHandler = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+    mockReaderApi({
+      savedProgress: { reading_location: { type: 'pdf', page: 10 }, reading_percentage: 50 },
+      progressHandler,
+    });
+    const view = renderReader('authenticated');
+    await screen.findByText('PDF page: 10');
+    const { onPositionChange } = rendererMocks.pdf.mock.calls.at(-1)[0];
+    vi.useFakeTimers();
+    await act(async () => {
+      onPositionChange({ reading_location: { type: 'pdf', page: 11 }, reading_percentage: 55 });
+      await vi.advanceTimersByTimeAsync(5000);
+      onPositionChange({ reading_location: { type: 'pdf', page: 10 }, reading_percentage: 50 });
+    });
+    view.unmount();
+    expect(progressHandler).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish(jsonResponse({ ok: true }));
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(progressHandler.mock.calls.map(([options]) => JSON.parse(options.body).reading_location.page))
+      .toEqual([11, 10]);
+  });
+
+  it('при сбое модуля читалки предлагает перезагрузить страницу', async () => {
+    mockReaderApi();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    rendererMocks.pdf.mockImplementation(() => { throw new Error('Failed to fetch module'); });
+    try {
+      renderReader();
+      expect(await screen.findByRole('button', { name: 'Перезагрузить' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Назад' })).toHaveAttribute('href', '/knowledge');
+    } finally {
+      rendererMocks.pdf.mockReset();
+    }
+  });
+
   it('меняет PDF scale кнопками без пересоздания документа', async () => {
     mockReaderApi();
     const browser = userEvent.setup();

@@ -1,6 +1,11 @@
 **
 !go.mod
 !go.sum
+!internal/
+!internal/apiclient/
+!internal/apiclient/*.go
+!internal/validate/
+!internal/validate/*.go
 !engine-api/
 !engine-api/*.go
 !engine-api/internal/

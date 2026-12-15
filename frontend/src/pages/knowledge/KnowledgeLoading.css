@@ -4,8 +4,8 @@
 .book-card-loading .book-cover,
 .book-card-loading span,
 .book-card-loading i {
-  border-color: #302b38;
-  background: #1b1820;
+  border-color: var(--rule);
+  background: var(--field);
 }
 
 .book-card-loading > div:last-child {

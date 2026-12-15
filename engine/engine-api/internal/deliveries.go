@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 var (
@@ -48,28 +49,37 @@ type deliveryPatch struct {
 	RequireCurrent bool       `json:"require_current"`
 }
 
+// Проверяем очередь и под блокировкой проекта: с момента чтения списка
+// предыдущая попытка публикации могла перейти в review.
+const deliveryReady = `
+	d.next_attempt_at <= statement_timestamp() AND NOT EXISTS (
+	    SELECT 1 FROM deliveries held JOIN builds hb ON hb.id = held.build_id
+	    WHERE held.status = 'review' AND hb.project_id = p.id
+	)`
+
 const deliverySelect = `
 	SELECT d.id, d.build_id, b.project_id, e.sha, e.observed_revision, b.config_revision,
 	       b.config_snapshot, b.image_digests, d.status, d.attempts, d.attempt_id, d.last_error,
 	       d.next_attempt_at, d.created_at, d.updated_at, d.published_at,
 	       e.observed_revision = p.observed_revision AND p.lifecycle = 'active', p.enabled,
-	       d.next_attempt_at <= statement_timestamp()
+	       ` + deliveryReady + `
 	FROM deliveries d JOIN builds b ON b.id = d.build_id
 	JOIN projects p ON p.id = b.project_id JOIN source_events e ON e.id = b.source_event_id`
 
 func (a api) schedulerDeliveries(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
-	deliveries, err := listDeliveries(ctx, a.db)
+	status := r.URL.Query().Get("status")
+	if status != "" && status != "review" {
+		writeError(w, http.StatusBadRequest, "status must be review or omitted")
+		return
+	}
+	deliveries, err := listDeliveries(ctx, a.db, status == "review")
+	w.Header().Set("Cache-Control", "no-store")
 	writeResult(w, http.StatusOK, deliveries, err)
 }
 
-func (a api) patchDelivery(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
-		writeError(w, http.StatusBadRequest, "id must be a UUID")
-		return
-	}
+func (a api) patchDelivery(w http.ResponseWriter, r *http.Request, id string) {
 	var input deliveryPatch
 	if !readJSON(w, r, &input) {
 		return
@@ -86,9 +96,9 @@ func (a api) patchDelivery(w http.ResponseWriter, r *http.Request) {
 
 func (input *deliveryPatch) validate() error {
 	switch input.Status {
-	case "publishing", "published", "pending", "superseded":
+	case "publishing", "published", "pending", "superseded", "review":
 	default:
-		return errors.New("status must be publishing, published, pending, or superseded")
+		return errors.New("status must be publishing, published, pending, superseded, or review")
 	}
 	if input.Attempt == nil || *input.Attempt < 0 || (*input.Attempt == 0 && input.Status != "superseded") {
 		return errors.New("attempt must be positive, or zero when superseding an unstarted delivery")
@@ -98,7 +108,7 @@ func (input *deliveryPatch) validate() error {
 			return errors.New("attempt_id must be null or omitted when attempt is zero")
 		}
 	} else {
-		if input.AttemptID == nil || !uuidPattern.MatchString(*input.AttemptID) {
+		if input.AttemptID == nil || !validate.UUID(strings.ToLower(*input.AttemptID)) {
 			return errors.New("attempt_id must be a UUID")
 		}
 		*input.AttemptID = strings.ToLower(*input.AttemptID)
@@ -118,30 +128,20 @@ func (input *deliveryPatch) validate() error {
 	return nil
 }
 
-func listDeliveries(ctx context.Context, db *sql.DB) ([]delivery, error) {
-	rows, err := db.QueryContext(ctx, deliverySelect+`
+func listDeliveries(ctx context.Context, db *sql.DB, reviewOnly bool) ([]delivery, error) {
+	query := deliverySelect + `
 		WHERE d.status = 'publishing'
 		   OR (d.status = 'pending' AND p.enabled AND p.lifecycle = 'active'
 		       AND e.observed_revision = p.observed_revision
-		       AND d.next_attempt_at <= statement_timestamp())
-		ORDER BY (d.status = 'publishing') DESC, d.next_attempt_at, d.created_at, d.id`)
-	if err != nil {
-		return nil, err
+		       AND ` + deliveryReady + `)
+		ORDER BY (d.status = 'publishing') DESC, d.next_attempt_at, d.created_at, d.id`
+	if reviewOnly {
+		query = deliverySelect + ` WHERE d.status = 'review' ORDER BY d.updated_at, d.id`
 	}
-	defer rows.Close()
-
-	deliveries := []delivery{}
-	for rows.Next() {
-		d, err := scanDelivery(rows)
-		if err != nil {
-			return nil, err
-		}
-		deliveries = append(deliveries, d)
-	}
-	return deliveries, rows.Err()
+	return queryList(ctx, db, query, scanDelivery)
 }
 
-func scanDelivery(row interface{ Scan(...any) error }) (delivery, error) {
+func scanDelivery(row rowScanner) (delivery, error) {
 	var d delivery
 	err := row.Scan(&d.ID, &d.BuildID, &d.ProjectID, &d.SHA, &d.ObservedRevision, &d.ConfigRevision,
 		&d.ConfigSnapshot, &d.ImageDigests, &d.Status, &d.Attempts, &d.AttemptID, &d.LastError,
@@ -177,21 +177,22 @@ func updateDelivery(ctx context.Context, db *sql.DB, id string, input deliveryPa
 	if err != nil {
 		return d, err
 	}
-	if changed {
-		err = tx.QueryRowContext(ctx, `
-			UPDATE deliveries SET status = $2, attempts = $3, attempt_id = $4, last_error = $5,
-			    next_attempt_at = $6, updated_at = statement_timestamp(),
-			    published_at = CASE WHEN $2 = 'published' THEN statement_timestamp() ELSE NULL END
-			WHERE id = $1 RETURNING updated_at, published_at`,
-			d.ID, d.Status, d.Attempts, d.AttemptID, d.LastError, d.NextAttemptAt,
-		).Scan(&d.UpdatedAt, &d.PublishedAt)
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "deliveries_single_publishing" {
-			return d, errDeliveryConflict
-		}
-		if err != nil {
-			return d, err
-		}
+	if !changed {
+		return d, tx.Commit()
+	}
+	err = tx.QueryRowContext(ctx, `
+		UPDATE deliveries SET status = $2, attempts = $3, attempt_id = $4, last_error = $5,
+		    next_attempt_at = $6, updated_at = statement_timestamp(),
+		    published_at = CASE WHEN $2 = 'published' THEN statement_timestamp() ELSE NULL END
+		WHERE id = $1 RETURNING updated_at, published_at`,
+		d.ID, d.Status, d.Attempts, d.AttemptID, d.LastError, d.NextAttemptAt,
+	).Scan(&d.UpdatedAt, &d.PublishedAt)
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "deliveries_single_publishing" {
+		return d, errDeliveryConflict
+	}
+	if err != nil {
+		return d, err
 	}
 	return d, tx.Commit()
 }
@@ -200,14 +201,18 @@ func updateDelivery(ctx context.Context, db *sql.DB, id string, input deliveryPa
 // в строке после её завершения, чтобы распознавать повторы и запоздавшие запросы.
 func (d *delivery) apply(input deliveryPatch) (bool, error) {
 	attempt := *input.Attempt
-	sameAttempt := attempt == d.Attempts && sameString(input.AttemptID, d.AttemptID)
+	sameID := sameString(input.AttemptID, d.AttemptID)
+	sameAttempt := attempt == d.Attempts && sameID
+	if input.Status != "publishing" && !sameAttempt {
+		return false, errDeliveryConflict
+	}
 
 	switch input.Status {
 	case "publishing":
 		if sameAttempt {
 			return false, nil
 		}
-		if attempt-1 != d.Attempts || sameString(input.AttemptID, d.AttemptID) {
+		if attempt-1 != d.Attempts || sameID {
 			break
 		}
 		if d.Status == "superseded" && !d.IsCurrent {
@@ -225,22 +230,28 @@ func (d *delivery) apply(input deliveryPatch) (bool, error) {
 		}
 		d.Status, d.Attempts, d.AttemptID = "publishing", attempt, input.AttemptID
 		return true, nil
-	case "published":
-		if !sameAttempt {
+	case "review":
+		if d.IsCurrent {
 			break
 		}
-		if d.Status == "published" {
+		if d.Status == "review" {
 			return false, nil
 		}
 		if d.Status == "publishing" {
+			reason := "Stale delivery: remote manifests differ and prior publication cannot be ruled out"
+			d.Status, d.LastError = "review", &reason
+			return true, nil
+		}
+	case "published":
+		if d.Status == "published" {
+			return false, nil
+		}
+		if d.Status == "publishing" || d.Status == "review" {
 			// Сохраняем фактический результат даже после смены HEAD.
 			d.Status, d.LastError = "published", nil
 			return true, nil
 		}
 	case "pending":
-		if !sameAttempt {
-			break
-		}
 		if d.Status == "publishing" {
 			if input.RequireCurrent && !d.IsCurrent {
 				break
@@ -257,12 +268,15 @@ func (d *delivery) apply(input deliveryPatch) (bool, error) {
 			return false, nil
 		}
 	case "superseded":
-		if !sameAttempt || d.IsCurrent {
+		if d.IsCurrent {
 			break
 		}
 		switch d.Status {
 		case "superseded":
 			return false, nil
+		case "review":
+			d.Status, d.LastError = "superseded", nil
+			return true, nil
 		case "pending", "publishing":
 			d.Status = "superseded"
 			return true, nil

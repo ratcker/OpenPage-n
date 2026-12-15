@@ -5,18 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"strconv"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
 )
 
 const postgresImage = "docker.io/library/postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
 
-var (
-	shaPattern   = regexp.MustCompile("^([0-9a-f]{40}|[0-9a-f]{64})$")
-	imagePattern = regexp.MustCompile(`^((([a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+|localhost)(:[0-9]+)?|[a-zA-Z0-9-]+:[0-9]+|\[[0-9a-fA-F:]+\](:[0-9]+)?)(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$`)
-)
+var ()
 
 type snapshot struct {
 	Hostname string `json:"hostname"`
@@ -39,7 +36,7 @@ type postgresSettings struct {
 }
 
 func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error) {
-	if !uuidPattern.MatchString(d.ProjectID) || !shaPattern.MatchString(d.SHA) || d.ConfigRevision <= 0 {
+	if !validate.UUID(d.ProjectID) || !validate.SHA(d.SHA) || d.ConfigRevision <= 0 {
 		return generator.ReleaseSpec{}, errors.New("invalid delivery revision")
 	}
 	if len(d.Config.Services) == 0 || len(d.Config.Services) != len(d.Images) {
@@ -70,7 +67,7 @@ func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error
 			continue
 		}
 		image := d.Images[service.name]
-		if config.Port < 1 || config.Port > 65535 || !imagePattern.MatchString(image) {
+		if config.Port < 1 || config.Port > 65535 || !validate.ImageReference(image) {
 			return generator.ReleaseSpec{}, fmt.Errorf("invalid port or image reference for %s", service.name)
 		}
 		env := map[string]string{}

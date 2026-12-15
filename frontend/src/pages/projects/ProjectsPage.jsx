@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
 import SiteLayout from '../../components/SiteLayout.jsx';
-import { displayDomain } from './projectDomain.js';
+import { projectAddress } from './projectDomain.js';
 import useProjects from './useProjects.js';
 
 const registrationLabels = {
@@ -65,6 +65,10 @@ export default function ProjectsPage() {
     || (project?.registration_status === 'registered'
       && [null, 'pending', 'running'].includes(project.build_status))
   ));
+  const registrationIssue = ['pending', 'failed'].includes(project?.registration_status);
+  const statusLabel = deletionLabel ?? (registrationIssue
+    ? registrationLabels[project.registration_status]
+    : buildLabels[project?.build_status] ?? 'Статус сборки недоступен');
   const createLink = <Link className="primary-button" to="/projects/new">Создать проект</Link>;
 
   useEffect(() => {
@@ -79,11 +83,7 @@ export default function ProjectsPage() {
         <Link className="projects-back" to="/hub">← Хаб</Link>
         <header className="projects-heading">
           <h1>Мои проекты</h1>
-          {isDeleted ? createLink : project && (
-            <button type="button" className="projects-button" onClick={reload} disabled={loading}>
-              {loading ? 'Обновляем…' : 'Обновить статус'}
-            </button>
-          )}
+          {isDeleted && createLink}
         </header>
 
         {Object.hasOwn(notices, notice) && (
@@ -108,33 +108,37 @@ export default function ProjectsPage() {
           </section>
         )}
         {project && (
-          <article className="projects-panel project-card">
-            <h2>{project.name}</h2>
-            {project.registration_status === 'registered' && <ProjectId key={project.id} id={project.id} />}
-            <dl>
+          <article className="project-ribbon">
+            <header className="ribbon-heading">
+              <h2>{project.name}</h2>
+              <div className="ribbon-status">
+                <span className="build-state" data-state={deletionLabel ? 'deleting' : registrationIssue ? project.registration_status : project.build_status} aria-live="polite">
+                  {statusLabel}
+                </span>
+                {!isDeleted && (
+                  <button type="button" className="projects-button" onClick={reload} disabled={loading}>
+                    {loading ? 'Обновляем…' : 'Обновить статус'}
+                  </button>
+                )}
+              </div>
+            </header>
+            <dl className="ribbon-track">
               <div>
                 <dt>Репозиторий</dt>
                 <dd><a href={project.repo_url}>{project.repo_url}</a></dd>
               </div>
               <div>
                 <dt>Домен</dt>
-                <dd>
-                  {project.domain ? <code>{displayDomain(project.domain)}</code> : 'Домен не указан'}
-                </dd>
-              </div>
-              {!deletionLabel && (
-                <div>
-                  <dt>Регистрация</dt>
-                  <dd>{registrationLabels[project.registration_status] ?? 'Статус недоступен'}</dd>
-                </div>
-              )}
-              <div>
-                <dt>{deletionLabel ? 'Состояние' : 'Сборка'}</dt>
-                <dd aria-live="polite">
-                  {deletionLabel ?? buildLabels[project.build_status] ?? 'Статус сборки недоступен'}
-                </dd>
+                <dd>{project.domain ? <code>{projectAddress(project.domain)}</code> : 'Домен не указан'}</dd>
               </div>
             </dl>
+            {(!deletionLabel || project.registration_status === 'registered') && (
+              <details className="project-technical">
+                <summary>Технические сведения</summary>
+                {!deletionLabel && <p>Регистрация · {registrationLabels[project.registration_status] ?? 'Статус недоступен'}</p>}
+                {project.registration_status === 'registered' && <ProjectId key={project.id} id={project.id} />}
+              </details>
+            )}
           </article>
         )}
       </div>

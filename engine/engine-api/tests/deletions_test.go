@@ -25,7 +25,7 @@ type deletionResponse struct {
 }
 
 func TestProjectDeletionAuth(t *testing.T) {
-	h := schedulerHandler(nil)
+	h := testHandler(nil)
 	path := createPath + "/" + projectID
 	for _, token := range []string{"", watcherTestToken, ciTestToken, schedulerTestToken} {
 		expectStatus(t, request(h, "DELETE", path, token, ""), 401)
@@ -52,7 +52,7 @@ func TestProjectDeletionMigration(t *testing.T) {
 	if err := migrations.Up(); err != nil {
 		t.Fatal(err)
 	}
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	state := readDeletion(t, getProjectDeletion(h, projectID), 200)
 	if state.Status != "active" || state.Ready || state.RequestedAt != nil {
 		t.Fatalf("migration changed existing project: %+v", state)
@@ -69,7 +69,7 @@ func TestProjectDeletionMigration(t *testing.T) {
 
 func TestProjectDeletionLifecycle(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	expectStatus(t, deleteProject(h, projectID), 404)
 	expectStatus(t, getProjectDeletion(h, projectID), 404)
 	expectStatus(t, confirmStep(h, projectID, "gitops"), 404)
@@ -117,7 +117,7 @@ func TestProjectDeletionLifecycle(t *testing.T) {
 	expectStatus(t, postProject(h, projectID, repoURL, false), 409)
 	assertState(t, db, shaA, 1, 1)
 
-	h = schedulerHandler(db)
+	h = testHandler(db)
 	if got := listDeletions(t, h); !reflect.DeepEqual(got, []deletionResponse{started}) {
 		t.Fatalf("deletion queue changed after restart: %+v", got)
 	}
@@ -136,7 +136,7 @@ func TestProjectDeletionLifecycle(t *testing.T) {
 	expectStatus(t, confirmStep(h, projectID, "namespace"), 200)
 	expectStatus(t, confirmStep(h, projectID, "ghcr"), 200) // Ответ мог быть потерян.
 
-	h = schedulerHandler(db)
+	h = testHandler(db)
 	done := readDeletion(t, getProjectDeletion(h, projectID), 200)
 	if done.Status != "deleted" || done.Ready || done.RequestedAt == nil || done.UpdatedAt == nil || done.CompletedAt == nil ||
 		!done.CompletedAt.Equal(*done.UpdatedAt) || !done.RequestedAt.Equal(*started.RequestedAt) ||
@@ -160,7 +160,7 @@ func TestProjectDeletionLifecycle(t *testing.T) {
 
 func TestDeletionWaitsForRunningBuild(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	build := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
@@ -173,7 +173,7 @@ func TestDeletionWaitsForRunningBuild(t *testing.T) {
 		t.Fatal("project queued for cleanup during active build")
 	}
 	assertBuildCounts(t, db, map[string]int{"running": 1, "superseded": 1})
-	h = schedulerHandler(db)
+	h = testHandler(db)
 	if resumed := readClaim(t, request(h, "GET", buildsPath+"/running", ciTestToken, "")); resumed.ID != build.ID {
 		t.Fatalf("the adapter cannot resume the build: %+v", resumed)
 	}
@@ -191,14 +191,14 @@ func TestDeletionWaitsForPublishingAttempt(t *testing.T) {
 	for _, status := range []string{"published", "superseded", "pending"} {
 		t.Run(status, func(t *testing.T) {
 			db, _ := testDB(t)
-			h := schedulerHandler(db)
+			h := testHandler(db)
 			delivery := makePendingDelivery(t, h)
 			start := attemptPatch("publishing", 1, firstAttemptID)
 			readDelivery(t, patchDelivery(h, delivery.ID, start), 200)
 			if d := readDeletion(t, deleteProject(h, projectID), 202); d.Ready {
 				t.Fatal("cleanup can run during an active publication")
 			}
-			h = schedulerHandler(db)
+			h = testHandler(db)
 			resumed := soleDelivery(t, h)
 			if resumed.ID != delivery.ID || resumed.Status != "publishing" || resumed.IsCurrent || resumed.ProjectEnabled {
 				t.Fatalf("unexpected recovery state: %+v", resumed)
@@ -237,7 +237,7 @@ func TestDeletionWaitsForPublishingAttempt(t *testing.T) {
 
 func TestDeleteRacesWithBuildClaim(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	deleted, claimed := concurrentRequests(
@@ -266,7 +266,7 @@ func TestDeleteRacesWithBuildClaim(t *testing.T) {
 
 func TestDeleteRacesWithPublicationStart(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	delivery := makePendingDelivery(t, h)
 	deleted, publishing := concurrentRequests(
 		func() *httptest.ResponseRecorder { return deleteProject(h, projectID) },
@@ -296,7 +296,7 @@ func TestDeleteRacesWithPublicationStart(t *testing.T) {
 
 func TestDeleteRacesWithSuccessfulBuild(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	b := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))

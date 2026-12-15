@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 type cleanupWorker interface {
@@ -24,7 +26,7 @@ type projectCleaner struct {
 }
 
 func (c projectCleaner) runStep(ctx context.Context, id, step string) (bool, error) {
-	if !uuidPattern.MatchString(id) {
+	if !validate.UUID(id) {
 		return false, errors.New("invalid project UUID")
 	}
 	timeout := c.apiTimeout

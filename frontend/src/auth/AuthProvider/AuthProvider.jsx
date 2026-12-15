@@ -2,17 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   clearSession,
+  refreshSession,
   saveSession,
   subscribeToSession,
 } from '../../api/client.js';
 import {
   login as requestLogin,
   logout as requestLogout,
-  refresh,
 } from '../../api/auth.js';
 import { AuthContext } from '../useAuth.js';
 
-// Общее состояние пользовательской сессии
 export default function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState('loading');
@@ -24,7 +23,7 @@ export default function AuthProvider({ children }) {
     });
 
     // Single-flight защищает восстановление от двойного эффекта StrictMode.
-    refresh().catch(() => {});
+    refreshSession().catch(() => {});
 
     return unsubscribe;
   }, []);
@@ -36,13 +35,8 @@ export default function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await requestLogout();
-    } catch {
-      // Локальная сессия завершается даже при недоступном сервере.
-    } finally {
-      clearSession();
-    }
+    await requestLogout();
+    clearSession();
   }, []);
 
   const value = useMemo(

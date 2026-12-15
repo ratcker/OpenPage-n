@@ -19,23 +19,23 @@
 }
 
 .book-share-feedback {
-  color: #c9b6ef;
+  color: var(--accent);
 }
 
 .book-share-error {
   display: grid;
   gap: 7px;
-  color: #e8a9ad;
+  color: var(--error);
 }
 
 .book-share-error input {
   width: 100%;
   min-width: 0;
   padding: 7px 8px;
-  border: 1px solid #70404a;
+  border: 1px solid var(--error-line);
   border-radius: 6px;
   color: var(--soft-text);
-  background: #18141e;
+  background: var(--field);
   font: inherit;
 }
 
@@ -158,39 +158,39 @@
 .book-owner-actions button {
   min-height: 38px;
   padding: 0 15px;
-  border: 1px solid #3d3449;
+  border: 1px solid var(--rule);
   border-radius: 7px;
   color: var(--soft-text);
-  background: #18141e;
+  background: var(--field);
   cursor: pointer;
   font-size: 0.76rem;
   font-weight: 600;
 }
 
 .book-owner-actions button:hover {
-  border-color: #7050a5;
+  border-color: var(--input-line);
   color: var(--text);
 }
 
 .book-owner-actions .book-delete-action,
 .book-upload-actions .book-delete-confirm {
-  border-color: #70404a;
-  color: #efb7bb;
-  background: #24151b;
+  border-color: var(--error-line);
+  color: var(--error);
+  background: var(--error-bg);
 }
 
 .book-owner-actions .book-delete-action:hover,
 .book-upload-actions .book-delete-confirm:hover:not(:disabled) {
-  border-color: #a65a69;
-  color: #ffd7da;
-  background: #301920;
+  border-color: var(--error-line);
+  color: var(--error);
+  background: var(--error-bg);
 }
 
 .knowledge-login-link {
   margin-top: 18px;
   padding-bottom: 3px;
-  border-bottom: 1px solid #7050a5;
-  color: #c9b6ef;
+  border-bottom: 1px solid var(--input-line);
+  color: var(--accent);
   font-size: 0.78rem;
   font-weight: 600;
 }

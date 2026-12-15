@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 // Run перед каждым обходом получает актуальное состояние проектов из Engine API.
@@ -64,12 +66,8 @@ func checkProject(ctx context.Context, api *Client, p project, gitTimeout time.D
 	if p.ID == "" || p.ObservedRevision == nil || *p.ObservedRevision < 0 {
 		return errors.New("invalid project state from Engine API")
 	}
-	var previousSHA string
-	if p.ObservedSHA != nil {
-		previousSHA = *p.ObservedSHA
-		if !validSHA(previousSHA) {
-			return errors.New("invalid observed SHA from Engine API")
-		}
+	if p.ObservedSHA != nil && !validate.SHA(*p.ObservedSHA) {
+		return errors.New("invalid observed SHA from Engine API")
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, gitTimeout)
@@ -78,7 +76,7 @@ func checkProject(ctx context.Context, api *Client, p project, gitTimeout time.D
 	if err != nil {
 		return fmt.Errorf("check Git HEAD: %w", err)
 	}
-	if sha == previousSHA {
+	if p.ObservedSHA != nil && sha == *p.ObservedSHA {
 		return nil
 	}
 	if err := api.observe(ctx, p, sha); err != nil {
@@ -88,7 +86,8 @@ func checkProject(ctx context.Context, api *Client, p project, gitTimeout time.D
 	if p.ObservedSHA == nil {
 		logger.Info("initial", "project_id", p.ID, "sha", sha)
 	} else {
-		logger.Info("changed", "project_id", p.ID, "previous_sha", previousSHA, "sha", sha, "detected_at", time.Now().Format(time.RFC3339))
+		logger.Info("changed", "project_id", p.ID, "previous_sha", *p.ObservedSHA,
+			"sha", sha, "detected_at", time.Now().Format(time.RFC3339))
 	}
 	return nil
 }

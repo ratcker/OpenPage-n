@@ -61,6 +61,33 @@ func configureScheduler(apiTimeout, renderTimeout, gitTimeout time.Duration) (sc
 	if err != nil {
 		return scheduler{}, fmt.Errorf("Django API configuration: %w", err)
 	}
+	state := os.Getenv("SCHEDULER_STATE_DIR")
+	if state == "" {
+		return scheduler{}, errors.New("set SCHEDULER_STATE_DIR to a persistent directory outside the checkout")
+	}
+	state, err = filepath.Abs(state)
+	if err != nil {
+		return scheduler{}, errors.New("invalid SCHEDULER_STATE_DIR")
+	}
+	if err := os.MkdirAll(state, 0700); err != nil {
+		return scheduler{}, fmt.Errorf("create scheduler state directory: %w", err)
+	}
+	chart := envDefault("SCHEDULER_CHART_DIR", "charts/openpage-app")
+	if info, err := os.Stat(filepath.Join(chart, "Chart.yaml")); err != nil || !info.Mode().IsRegular() {
+		return scheduler{}, errors.New("SCHEDULER_CHART_DIR must contain Chart.yaml")
+	}
+	s := scheduler{engine: engine, django: django, chart: chart, stateDir: state,
+		renderTimeout: renderTimeout, gitTimeout: gitTimeout, logger: slog.Default()}
+	if path := os.Getenv("SCHEDULER_LOCAL_KUBECONFIG"); path != "" {
+		client, err := schedulerKubeClient(path, apiTimeout)
+		if err != nil {
+			return scheduler{}, err
+		}
+		cluster := localCluster{client: client}
+		s.writer, s.cleanup, s.exclusiveProjectPaths = cluster, cluster, true
+		return s, nil
+	}
+
 	exclusive, err := strconv.ParseBool(envDefault("GITOPS_EXCLUSIVE_PROJECT_PATHS", "false"))
 	if err != nil {
 		return scheduler{}, errors.New("GITOPS_EXCLUSIVE_PROJECT_PATHS must be a boolean")
@@ -73,40 +100,20 @@ func configureScheduler(apiTimeout, renderTimeout, gitTimeout time.Duration) (sc
 	if err != nil {
 		return scheduler{}, fmt.Errorf("GitOps Writer configuration: %w", err)
 	}
-	state := os.Getenv("SCHEDULER_STATE_DIR")
-	if state == "" {
-		return scheduler{}, errors.New("set SCHEDULER_STATE_DIR to a persistent directory outside the checkout")
-	}
-	state, err = filepath.Abs(state)
-	if err != nil {
-		return scheduler{}, errors.New("invalid SCHEDULER_STATE_DIR")
-	}
 	repo, err := filepath.Abs(os.Getenv("GITOPS_REPO_DIR"))
 	if err != nil {
 		return scheduler{}, errors.New("invalid GITOPS_REPO_DIR")
 	}
-	for path := state; ; path = filepath.Dir(path) {
-		if path == repo {
-			return scheduler{}, errors.New("SCHEDULER_STATE_DIR must be outside the checkout")
-		}
-		if filepath.Dir(path) == path {
-			break
-		}
+	rel, err := filepath.Rel(repo, state)
+	if err != nil || filepath.IsLocal(rel) {
+		return scheduler{}, errors.New("SCHEDULER_STATE_DIR must be outside the checkout")
 	}
-	if err := os.MkdirAll(state, 0700); err != nil {
-		return scheduler{}, fmt.Errorf("create scheduler state directory: %w", err)
-	}
-	chart := envDefault("SCHEDULER_CHART_DIR", "charts/openpage-app")
-	if info, err := os.Stat(filepath.Join(chart, "Chart.yaml")); err != nil || !info.Mode().IsRegular() {
-		return scheduler{}, errors.New("SCHEDULER_CHART_DIR must contain Chart.yaml")
-	}
-	cleanup, err := configureCleanup(writer, state, apiTimeout, gitTimeout, engineToken, djangoToken)
+	s.cleanup, err = configureCleanup(writer, state, apiTimeout, gitTimeout, engineToken, djangoToken)
 	if err != nil {
 		return scheduler{}, err
 	}
-	return scheduler{engine: engine, django: django, writer: writer, cleanup: cleanup, chart: chart, stateDir: state,
-		renderTimeout: renderTimeout, gitTimeout: gitTimeout, exclusiveProjectPaths: exclusive,
-		logger: slog.Default()}, nil
+	s.writer, s.exclusiveProjectPaths = writer, exclusive
+	return s, nil
 }
 
 func configureCleanup(writer *gitops.Writer, state string, apiTimeout, gitTimeout time.Duration, engineToken, djangoToken string) (cleanupWorker, error) {
@@ -130,6 +137,15 @@ func configureCleanup(writer *gitops.Writer, state string, apiTimeout, gitTimeou
 	if err != nil {
 		return nil, errors.New("invalid GitHub Packages token")
 	}
+	client, err := schedulerKubeClient(kubeconfig, apiTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return projectCleaner{writer: writer, cluster: kubeCleaner{client: client, stateDir: state},
+		ghcr: ghcrCleaner{api: ghcr}, gitTimeout: gitTimeout, apiTimeout: apiTimeout}, nil
+}
+
+func schedulerKubeClient(kubeconfig string, apiTimeout time.Duration) (dynamic.Interface, error) {
 	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {
 		return nil, errors.New("could not load Scheduler Kubernetes configuration")
@@ -139,8 +155,7 @@ func configureCleanup(writer *gitops.Writer, state string, apiTimeout, gitTimeou
 	if err != nil {
 		return nil, errors.New("could not initialize Scheduler Kubernetes client")
 	}
-	return projectCleaner{writer: writer, cluster: kubeCleaner{client: client, stateDir: state},
-		ghcr: ghcrCleaner{api: ghcr}, gitTimeout: gitTimeout, apiTimeout: apiTimeout}, nil
+	return client, nil
 }
 
 func lockScheduler(stateDir string) (*os.File, error) {

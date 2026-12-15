@@ -73,6 +73,11 @@ func pipelineRun(b *build, service string) *unstructured.Unstructured {
 			}},
 		},
 	}}
+	setRunMetadata(run, b, service)
+	return run
+}
+
+func setRunMetadata(run *unstructured.Unstructured, b *build, service string) {
 	run.SetNamespace(namespace)
 	run.SetName(runName(b.ID, service))
 	run.SetLabels(map[string]string{
@@ -81,14 +86,16 @@ func pipelineRun(b *build, service string) *unstructured.Unstructured {
 		"openpage.rf/project-id":       b.ProjectID,
 		"openpage.rf/service":          service,
 	})
-	return run
 }
 
 func verifyRun(run, expected *unstructured.Unstructured) error {
 	if run.GetName() != expected.GetName() || run.GetNamespace() != namespace ||
-		run.GetAPIVersion() != tektonVersion || run.GetKind() != "PipelineRun" || run.GetUID() == "" ||
+		run.GetAPIVersion() != expected.GetAPIVersion() || run.GetKind() != expected.GetKind() || run.GetUID() == "" ||
 		!containsEntries(run.GetLabels(), expected.GetLabels()) {
-		return fmt.Errorf("PipelineRun %s has unexpected ownership", expected.GetName())
+		return fmt.Errorf("%s %s has unexpected ownership", expected.GetKind(), expected.GetName())
+	}
+	if expected.GetKind() == "Pod" {
+		return verifyPodSpec(run, expected)
 	}
 
 	spec, _, err := unstructured.NestedMap(run.Object, "spec")

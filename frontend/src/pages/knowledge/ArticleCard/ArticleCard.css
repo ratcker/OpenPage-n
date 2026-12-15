@@ -1,27 +1,40 @@
-
+.article-grid {
+  display: grid;
+  min-width: 0;
+}
 
 .article-card {
-  min-height: 130px;
+  min-height: 84px;
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) auto;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 22px;
-  padding: 22px 26px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+  gap: 10px;
+  padding: 10px;
+  border-top: 1px solid var(--rule);
+}
+
+.article-card:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+
+.article-card:hover {
+  background: var(--hover);
+}
+
+.my-articles .article-card {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .article-card-mark {
-  width: 58px;
-  height: 58px;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
   overflow: hidden;
-  border: 1px solid #3b2d50;
+  border: 1px solid var(--rule);
   border-radius: 8px;
-  color: #a98ee1;
-  background: #18131f;
+  color: var(--accent);
+  background: var(--state-fill);
   font-family: Georgia, serif;
   font-size: 1rem;
 }
@@ -35,6 +48,7 @@
 }
 
 .article-card-copy {
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -70,14 +84,20 @@
 
 .article-card-meta .article-visibility {
   padding: 3px 6px;
-  border: 1px solid #4d3b68;
+  border: 1px solid var(--rule);
   border-radius: 5px;
-  color: #c9b6ef;
-  background: #1b1523;
+  color: var(--accent);
+  background: var(--state-fill);
+}
+
+.article-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 580;
 }
 
 .article-card h3 a:hover {
-  color: #d9c8fa;
+  color: var(--accent);
 }
 
 .article-card .article-card-excerpt {
@@ -98,14 +118,14 @@
 }
 
 .article-card-open:hover {
-  border-color: #493762;
-  background: #1a1521;
+  border-color: var(--rule);
+  background: var(--hover);
 }
 
 .article-card-open svg {
   width: 17px;
   fill: none;
-  stroke: #846fae;
+  stroke: var(--accent);
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.6;

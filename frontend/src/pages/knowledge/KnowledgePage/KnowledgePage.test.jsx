@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -118,9 +119,9 @@ function mockKnowledgeApi(overrides = {}, withSession = true) {
   return fetchMock;
 }
 
-function renderPage(authStatus = 'authenticated') {
+function renderPage(authStatus = 'authenticated', route = '/knowledge') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
       <AuthContext.Provider value={{
         status: authStatus,
         user: authStatus === 'authenticated' ? mockUser : null,
@@ -263,18 +264,47 @@ describe('KnowledgePage', () => {
     expect(card).not.toHaveTextContent('unknown');
   });
 
-  it('запрашивает и показывает каталог и профиль без загрузки библиотеки', async () => {
+  it('не заменяет новый каталог запоздавшим ответом после смены вкладки', async () => {
+    const first = deferred();
+    const books = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(jsonResponse(page([publicBook])));
+    mockKnowledgeApi({ '/api/knowledge/books/': books }, false);
+    const browser = userEvent.setup();
+    renderPage('anonymous');
+
+    await browser.click(screen.getByRole('tab', { name: 'Статьи' }));
+    await browser.click(screen.getByRole('tab', { name: 'Книги' }));
+    await screen.findByRole('heading', { name: publicBook.title });
+
+    await act(async () => first.resolve(jsonResponse(emptyPage)));
+    expect(screen.getByRole('heading', { name: publicBook.title })).toBeInTheDocument();
+  });
+
+  it('показывает профиль только в статьях, оставляя автору загрузку в каталоге книг', async () => {
+    const browser = userEvent.setup();
     const fetchMock = mockKnowledgeApi();
 
     renderPage();
 
     expect(await screen.findByRole('heading', { name: publicBook.title })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Загрузить книгу' })).toBeInTheDocument();
+    expect(screen.queryByText(profile.bio)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Редактировать профиль' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Добавить в библиотеку' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Моя библиотека' }))
+      .toHaveAttribute('href', '/knowledge/library');
+    expect(screen.getByRole('link', { name: 'Читать' })).toHaveAttribute(
+      'href',
+      `/knowledge/books/${publicBook.id}/read`,
+    );
+
+    await browser.click(screen.getByRole('tab', { name: 'Статьи' }));
     expect(screen.getByRole('heading', { name: profile.display_name })).toBeInTheDocument();
     expect(screen.getByText(profile.bio)).toBeInTheDocument();
     expect(screen.getByRole('img', {
       name: `Аватар автора ${profile.display_name}`,
     })).toHaveAttribute('src', profile.avatar_url);
-    expect(screen.getByRole('button', { name: 'Добавить в библиотеку' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Редактировать профиль' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Удалить аватар' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Моя библиотека' }))
@@ -282,10 +312,11 @@ describe('KnowledgePage', () => {
     expect(screen.getByRole('link', { name: 'Открыть публичный профиль' }))
       .toHaveAttribute('href', `/knowledge/authors/${profile.id}`);
     expect(screen.getByRole('button', { name: 'Загрузить книгу' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Читать' })).toHaveAttribute(
-      'href',
-      `/knowledge/books/${publicBook.id}/read`,
-    );
+
+    await browser.click(screen.getByRole('tab', { name: 'Книги' }));
+    expect(await screen.findByRole('heading', { name: publicBook.title })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: profile.display_name })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Открыть публичный профиль' })).not.toBeInTheDocument();
 
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/knowledge/books/',
@@ -309,7 +340,7 @@ describe('KnowledgePage', () => {
     renderPage('anonymous');
 
     expect(await screen.findByRole('heading', { name: publicBook.title })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Публичный каталог' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Публичный каталог' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Войти, чтобы добавить' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Читать' })).toHaveAttribute(
       'href',
@@ -379,7 +410,8 @@ describe('KnowledgePage', () => {
     expect(screen.getByRole('button', { name: 'Добавить в библиотеку' })).toBeEnabled();
   });
 
-  it('показывает независимые loading states каталога и профиля', () => {
+  it('скрывает загрузку профиля до перехода к статьям', async () => {
+    const browser = userEvent.setup();
     const pendingRequest = new Promise(() => {});
     mockKnowledgeApi({
       '/api/knowledge/books/': () => pendingRequest,
@@ -390,6 +422,8 @@ describe('KnowledgePage', () => {
     renderPage();
 
     expect(screen.getByRole('status', { name: 'Загружаем публичные книги…' })).toBeInTheDocument();
+    expect(screen.queryByText('Загружаем профиль…')).not.toBeInTheDocument();
+    await browser.click(screen.getByRole('tab', { name: 'Статьи' }));
     expect(screen.getByText('Загружаем профиль…')).toBeInTheDocument();
   });
 
@@ -444,7 +478,7 @@ describe('KnowledgePage', () => {
     expect(await screen.findByRole('heading', { name: 'Публичных книг пока нет.' })).toBeInTheDocument();
   });
 
-  it('не ломает профиль при ошибке каталога', async () => {
+  it('оставляет загрузку книг доступной автору при ошибке каталога', async () => {
     mockKnowledgeApi({
       '/api/knowledge/books/': () => Promise.resolve(
         jsonResponse({ detail: 'Ошибка каталога' }, 500),
@@ -454,7 +488,7 @@ describe('KnowledgePage', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Не удалось загрузить каталог.' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: profile.display_name })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Загрузить книгу' })).toBeInTheDocument();
   });
 
   it('показывает upload form со всеми полями только автору', async () => {
@@ -876,10 +910,13 @@ describe('KnowledgePage', () => {
       ),
     });
 
+    const browser = userEvent.setup();
     renderPage();
-
+    expect(await screen.findByRole('heading', { name: publicBook.title })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Стать автором' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Загрузить книгу' })).not.toBeInTheDocument();
+    await browser.click(screen.getByRole('tab', { name: 'Статьи' }));
     expect(await screen.findByRole('heading', { name: 'Профиль автора не создан' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: publicBook.title })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Стать автором' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Моя библиотека' }))
@@ -904,7 +941,7 @@ describe('KnowledgePage', () => {
       },
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Стать автором' }));
     expect(screen.getByRole('dialog', { name: 'Стать автором' })).toBeInTheDocument();
@@ -954,7 +991,7 @@ describe('KnowledgePage', () => {
       },
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Стать автором' }));
     await browser.type(screen.getByLabelText('Отображаемое имя'), createdProfile.display_name);
@@ -982,7 +1019,7 @@ describe('KnowledgePage', () => {
       },
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Стать автором' }));
     await browser.type(screen.getByLabelText('Отображаемое имя'), 'Черновик автора');
@@ -1012,7 +1049,7 @@ describe('KnowledgePage', () => {
       },
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Стать автором' }));
     await browser.type(screen.getByLabelText('Отображаемое имя'), 'Конфликтующий профиль');
@@ -1042,7 +1079,7 @@ describe('KnowledgePage', () => {
       },
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Редактировать профиль' }));
     expect(screen.getByRole('dialog', { name: 'Редактировать профиль' }))
@@ -1082,7 +1119,7 @@ describe('KnowledgePage', () => {
       ),
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Редактировать профиль' }));
     await browser.clear(screen.getByLabelText('Отображаемое имя'));
@@ -1104,7 +1141,7 @@ describe('KnowledgePage', () => {
       },
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await screen.findByRole('button', { name: 'Редактировать профиль' });
     expect(screen.queryByRole('button', { name: 'Удалить аватар' }))
@@ -1129,7 +1166,7 @@ describe('KnowledgePage', () => {
       ),
     });
     const browser = userEvent.setup();
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     await browser.click(await screen.findByRole('button', { name: 'Редактировать профиль' }));
     await browser.click(screen.getByRole('button', { name: 'Удалить аватар' }));
@@ -1150,12 +1187,12 @@ describe('KnowledgePage', () => {
       ),
     });
 
-    renderPage();
+    renderPage('authenticated', '/knowledge?tab=articles');
 
     expect(await screen.findByRole('heading', { name: 'Не удалось загрузить профиль.' })).toBeInTheDocument();
     expect(screen.getByRole('alert')).toBeInTheDocument();
     expect(screen.queryByText('Профиль автора не создан')).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: publicBook.title })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Все статьи' })).toBeInTheDocument();
   });
 
   it('загружает public articles и переключает их страницы независимо от книг', async () => {
@@ -1347,6 +1384,19 @@ describe('KnowledgePage', () => {
     expect(screen.queryByRole('link', { name: 'Написать статью' })).not.toBeInTheDocument();
     const paths = readerFetchMock.mock.calls.map(([path]) => path);
     expect(paths).not.toContain('/api/knowledge/articles/mine/');
+  });
+
+  it('открывает прямую ссылку на статьи и переключает разделы с клавиатуры', async () => {
+    const fetchMock = mockKnowledgeApi({}, false);
+    const browser = userEvent.setup();
+    renderPage('anonymous', '/knowledge?tab=articles');
+    const articles = screen.getByRole('tab', { name: 'Статьи', selected: true });
+    expect(screen.getByRole('tabpanel', { name: 'Статьи' })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/knowledge/books/');
+    articles.focus();
+    await browser.keyboard('{ArrowLeft}');
+    expect(screen.getByRole('tab', { name: 'Книги', selected: true })).toHaveFocus();
+    expect(await screen.findByRole('heading', { name: publicBook.title })).toBeInTheDocument();
   });
 
   it('анонимно загружает public articles без profile/library и create action', async () => {

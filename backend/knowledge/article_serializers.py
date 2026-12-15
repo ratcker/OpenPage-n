@@ -4,21 +4,8 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .article_services import upload_session_expires_at
-from .covers import read_image
 from .models import Article, ArticleImage, ArticleImageUploadSession
-from .serializers import KnowledgeProfileSerializer
-
-
-def _validate_article_image(value):
-    try:
-        read_image(
-            value,
-            getattr(value, "content_type", None),
-            subject="Изображение статьи",
-        )
-    except ValueError as error:
-        raise serializers.ValidationError(str(error)) from error
-    return value
+from .serializers import KnowledgeProfileSerializer, image_validator
 
 
 class ArticleSerializer(serializers.ModelSerializer):
@@ -76,7 +63,7 @@ class ArticleUploadSessionSerializer(serializers.ModelSerializer):
 
 
 class ArticleImageUploadSerializer(serializers.Serializer):
-    image = serializers.FileField(validators=[_validate_article_image])
+    image = serializers.FileField(validators=[image_validator("Изображение статьи")])
 
 
 class ArticleImageSerializer(serializers.ModelSerializer):

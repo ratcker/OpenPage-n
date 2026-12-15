@@ -108,7 +108,11 @@ class ProjectConflictSerializer(serializers.Serializer):
 
 class ProjectRegistrationErrorSerializer(serializers.Serializer):
     code = serializers.ChoiceField(
-        choices=("engine_registration_failed", "encryption_unavailable")
+        choices=(
+            "engine_registration_failed",
+            "encryption_unavailable",
+            "registration_unavailable",
+        )
     )
     detail = serializers.CharField()
     project = ProjectSerializer(allow_null=True)

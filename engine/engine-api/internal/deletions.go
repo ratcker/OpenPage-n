@@ -36,18 +36,13 @@ const cleanupReady = `
 	)
 	AND NOT EXISTS (
 	    SELECT 1 FROM deliveries d JOIN builds b ON b.id = d.build_id
-	    WHERE b.project_id = p.id AND d.status = 'publishing'
+	    WHERE b.project_id = p.id AND d.status IN ('publishing', 'review')
 	)`
 
 const projectDeletionByID = `SELECT ` + deletionColumns + `, (` + cleanupReady + `)
 	FROM projects p WHERE p.id = $1`
 
-func (a api) deleteProject(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
-		writeError(w, http.StatusBadRequest, "id must be a UUID")
-		return
-	}
+func (a api) deleteProject(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 	deletion, err := requestProjectDeletion(ctx, a.db, id)
@@ -58,12 +53,7 @@ func (a api) deleteProject(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, status, deletion, err)
 }
 
-func (a api) projectDeletion(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
-		writeError(w, http.StatusBadRequest, "id must be a UUID")
-		return
-	}
+func (a api) projectDeletion(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 	deletion, err := scanProjectDeletion(a.db.QueryRowContext(ctx, projectDeletionByID, id))
@@ -79,12 +69,7 @@ func (a api) schedulerDeletions(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, http.StatusOK, deletions, err)
 }
 
-func (a api) patchDeletion(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
-		writeError(w, http.StatusBadRequest, "id must be a UUID")
-		return
-	}
+func (a api) patchDeletion(w http.ResponseWriter, r *http.Request, id string) {
 	var input struct {
 		Step string `json:"step"`
 	}
@@ -102,7 +87,7 @@ func (a api) patchDeletion(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, http.StatusOK, deletion, err)
 }
 
-func scanProjectDeletion(row interface{ Scan(...any) error }) (projectDeletion, error) {
+func scanProjectDeletion(row rowScanner) (projectDeletion, error) {
 	var d projectDeletion
 	var step int
 	err := row.Scan(&d.ID, &d.Status, &step, &d.RequestedAt, &d.UpdatedAt, &d.CompletedAt, &d.Ready)
@@ -117,22 +102,9 @@ func scanProjectDeletion(row interface{ Scan(...any) error }) (projectDeletion, 
 }
 
 func listProjectDeletions(ctx context.Context, db *sql.DB) ([]projectDeletion, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+deletionColumns+`, true FROM projects p
-		WHERE `+cleanupReady+` ORDER BY p.deletion_requested_at, p.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	deletions := []projectDeletion{}
-	for rows.Next() {
-		d, err := scanProjectDeletion(rows)
-		if err != nil {
-			return nil, err
-		}
-		deletions = append(deletions, d)
-	}
-	return deletions, rows.Err()
+	const query = `SELECT ` + deletionColumns + `, true FROM projects p
+		WHERE ` + cleanupReady + ` ORDER BY p.deletion_requested_at, p.id`
+	return queryList(ctx, db, query, scanProjectDeletion)
 }
 
 func lockProjectLifecycle(ctx context.Context, tx *sql.Tx, id string) (string, error) {
@@ -172,11 +144,7 @@ func requestProjectDeletion(ctx context.Context, db *sql.DB, id string) (project
 			return projectDeletion{}, err
 		}
 	}
-	d, err := scanProjectDeletion(tx.QueryRowContext(ctx, projectDeletionByID, id))
-	if err != nil {
-		return d, err
-	}
-	return d, tx.Commit()
+	return commitDeletion(ctx, tx, id)
 }
 
 func recordCleanupStep(ctx context.Context, db *sql.DB, id string, step int) (projectDeletion, error) {
@@ -206,7 +174,11 @@ func recordCleanupStep(ctx context.Context, db *sql.DB, id string, step int) (pr
 		WHERE id = $1`, id, step, step == len(deletionSteps)); err != nil {
 		return d, err
 	}
-	d, err = scanProjectDeletion(tx.QueryRowContext(ctx, projectDeletionByID, id))
+	return commitDeletion(ctx, tx, id)
+}
+
+func commitDeletion(ctx context.Context, tx *sql.Tx, id string) (projectDeletion, error) {
+	d, err := scanProjectDeletion(tx.QueryRowContext(ctx, projectDeletionByID, id))
 	if err != nil {
 		return d, err
 	}

@@ -96,39 +96,40 @@ class ProjectAdmin(admin.ModelAdmin):
             *super().get_urls(),
         ]
 
+    def _deployment_context(self, project, can_change):
+        try:
+            state = get_project_state(project.pk)
+        except EngineAPIError:
+            return {"show_deployment": True, "deployment_state": None}
+
+        approved = DeploymentApproval.objects.filter(
+            project=project,
+            source_sha=state["source_sha"],
+            config_revision=state["config_revision"],
+        ).exists()
+        context = {
+            "show_deployment": True,
+            "deployment_state": state,
+            "build_label": BUILD_LABELS[state["build_status"]],
+            "deployment_approved": approved,
+        }
+        if can_change and not approved and can_approve(project, state):
+            context["approval_token"] = signing.dumps(
+                approval_state(project.pk, state), salt=APPROVAL_SALT
+            )
+        return context
+
     def render_change_form(
         self, request, context, add=False, change=False, form_url="", obj=None
     ):
         if obj is not None and obj.deletion_status != Project.DeletionStatus.DELETED:
+            can_change = self.has_change_permission(request, obj)
             context["can_request_deletion"] = self.has_infrastructure_delete_permission(
                 request, obj
             )
-            context["can_refresh_deletion"] = self.has_change_permission(request, obj)
-        if obj is not None and obj.deletion_status == Project.DeletionStatus.ACTIVE:
-            context["show_deployment"] = True
-            try:
-                state = get_project_state(obj.pk)
-            except EngineAPIError:
-                state = None
-            context["deployment_state"] = state
-            if state is not None:
-                context["build_label"] = BUILD_LABELS[state["build_status"]]
-                criteria = {
-                    "project": obj,
-                    "source_sha": state["source_sha"],
-                    "config_revision": state["config_revision"],
-                }
-                context["deployment_approved"] = DeploymentApproval.objects.filter(
-                    **criteria
-                ).exists()
-                if (
-                    self.has_change_permission(request, obj)
-                    and can_approve(obj, state)
-                    and not context["deployment_approved"]
-                ):
-                    context["approval_token"] = signing.dumps(
-                        approval_state(obj.pk, state), salt=APPROVAL_SALT
-                    )
+            context["can_refresh_deletion"] = can_change
+            if obj.deletion_status == Project.DeletionStatus.ACTIVE:
+                context.update(self._deployment_context(obj, can_change))
         return super().render_change_form(request, context, add, change, form_url, obj)
 
     @method_decorator(require_POST)

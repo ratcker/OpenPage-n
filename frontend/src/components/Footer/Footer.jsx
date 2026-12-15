@@ -1,6 +1,5 @@
 import BrandMark from '../BrandMark.jsx';
 
-// Футер
 export default function Footer() {
   return (
     <footer className="footer">

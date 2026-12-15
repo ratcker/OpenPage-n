@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from .covers import read_image
 from .models import Article, ArticleImage, ArticleImageUploadSession
-from .storage import article_image_storage_key, get_knowledge_storage
+from .storage import article_image_storage_key, get_knowledge_storage, storage_uploads
 from .storage_cleanup import delete_storage_backed_queryset
 
 
@@ -87,9 +87,6 @@ def update_article(*, article, user, data):
 
 
 def create_article_image(*, upload_session, image, storage=None):
-    if storage is None:
-        storage = get_knowledge_storage()
-
     content, media_type = read_image(
         image,
         getattr(image, "content_type", None),
@@ -102,11 +99,8 @@ def create_article_image(*, upload_session, image, storage=None):
         image_id,
     )
 
-    try:
-        storage.save(storage_key, content, content_type=media_type)
-        if not storage.exists(storage_key):
-            raise OSError("Storage did not persist the article image.")
-
+    with storage_uploads(storage) as upload:
+        upload(storage_key, content, content_type=media_type)
         with transaction.atomic():
             article_image = ArticleImage(
                 id=image_id,
@@ -116,14 +110,6 @@ def create_article_image(*, upload_session, image, storage=None):
             )
             article_image.full_clean()
             article_image.save(force_insert=True)
-    except Exception:
-        try:
-            storage.delete(storage_key)
-        except Exception:
-            # Cleanup не должен скрывать исходную ошибку сохранения.
-            pass
-        raise
-
     return article_image
 
 

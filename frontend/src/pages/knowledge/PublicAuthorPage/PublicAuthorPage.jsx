@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import {
@@ -8,47 +8,15 @@ import {
 } from '../../../api/knowledge.js';
 import SiteLayout from '../../../components/SiteLayout.jsx';
 import { ProfileAvatar } from '../AuthorProfile/AuthorProfile.jsx';
-import ArticleCard from '../ArticleCard/ArticleCard.jsx';
-import BookCard from '../BookCard/BookCard.jsx';
+import ArticleCollection from '../ArticleCollection.jsx';
+import BookCollection from '../BookCollection/BookCollection.jsx';
+import useCollection from '../useCollection.js';
 
 const initialAuthorState = { status: 'loading', author: null };
-const initialBooksState = {
-  status: 'loading',
-  items: [],
-  count: 0,
-  next: null,
-  previous: null,
-};
-
-function CollectionPagination({ label, page, state, onPageChange }) {
-  if (!state.next && !state.previous) return null;
-
-  return (
-    <nav className="knowledge-pagination" aria-label={label}>
-      <button
-        type="button"
-        disabled={!state.previous}
-        onClick={() => onPageChange(page - 1)}
-      >
-        Назад
-      </button>
-      <span>Страница {page}</span>
-      <button
-        type="button"
-        disabled={!state.next}
-        onClick={() => onPageChange(page + 1)}
-      >
-        Далее
-      </button>
-    </nav>
-  );
-}
 
 export default function PublicAuthorPage() {
   const { publicId } = useParams();
   const [authorState, setAuthorState] = useState(initialAuthorState);
-  const [booksState, setBooksState] = useState(initialBooksState);
-  const [articlesState, setArticlesState] = useState(initialBooksState);
   const [booksPage, setBooksPage] = useState(1);
   const [articlesPage, setArticlesPage] = useState(1);
 
@@ -73,53 +41,10 @@ export default function PublicAuthorPage() {
     };
   }, [publicId]);
 
-  useEffect(() => {
-    let isActive = true;
-    setBooksState(initialBooksState);
-
-    getKnowledgeAuthorBooks(publicId, booksPage)
-      .then((data) => {
-        if (!isActive) return;
-        setBooksState({
-          status: 'success',
-          items: data.results,
-          count: data.count,
-          next: data.next,
-          previous: data.previous,
-        });
-      })
-      .catch(() => {
-        if (isActive) setBooksState({ ...initialBooksState, status: 'error' });
-      });
-
-    return () => {
-      isActive = false;
-    };
-  }, [booksPage, publicId]);
-
-  useEffect(() => {
-    let isActive = true;
-    setArticlesState(initialBooksState);
-
-    getKnowledgeAuthorArticles(publicId, articlesPage)
-      .then((data) => {
-        if (!isActive) return;
-        setArticlesState({
-          status: 'success',
-          items: data.results,
-          count: data.count,
-          next: data.next,
-          previous: data.previous,
-        });
-      })
-      .catch(() => {
-        if (isActive) setArticlesState({ ...initialBooksState, status: 'error' });
-      });
-
-    return () => {
-      isActive = false;
-    };
-  }, [articlesPage, publicId]);
+  const loadBooks = useCallback(page => getKnowledgeAuthorBooks(publicId, page), [publicId]);
+  const loadArticles = useCallback(page => getKnowledgeAuthorArticles(publicId, page), [publicId]);
+  const { state: booksState } = useCollection(loadBooks, booksPage);
+  const { state: articlesState } = useCollection(loadArticles, articlesPage);
 
   let authorContent;
   if (authorState.status === 'loading') {
@@ -156,64 +81,6 @@ export default function PublicAuthorPage() {
     );
   }
 
-  let articlesContent;
-  if (articlesState.status === 'loading') {
-    articlesContent = (
-      <div className="knowledge-message" role="status">
-        <h3>Загружаем статьи…</h3>
-      </div>
-    );
-  } else if (articlesState.status === 'error') {
-    articlesContent = (
-      <div className="knowledge-message" role="alert">
-        <h3>Не удалось загрузить статьи автора.</h3>
-        <p>Попробуйте открыть раздел немного позже.</p>
-      </div>
-    );
-  } else if (articlesState.items.length === 0) {
-    articlesContent = (
-      <div className="knowledge-message">
-        <h3>У автора пока нет публичных статей.</h3>
-      </div>
-    );
-  } else {
-    articlesContent = (
-      <div className="article-grid">
-        {articlesState.items.map((article) => (
-          <ArticleCard article={article} key={article.id} />
-        ))}
-      </div>
-    );
-  }
-
-  let booksContent;
-  if (booksState.status === 'loading') {
-    booksContent = (
-      <div className="knowledge-message" role="status">
-        <h3>Загружаем книги…</h3>
-      </div>
-    );
-  } else if (booksState.status === 'error') {
-    booksContent = (
-      <div className="knowledge-message" role="alert">
-        <h3>Не удалось загрузить книги автора.</h3>
-        <p>Попробуйте открыть раздел немного позже.</p>
-      </div>
-    );
-  } else if (booksState.items.length === 0) {
-    booksContent = (
-      <div className="knowledge-message">
-        <h3>У автора пока нет публичных книг.</h3>
-      </div>
-    );
-  } else {
-    booksContent = (
-      <div className="book-grid">
-        {booksState.items.map((book) => <BookCard book={book} key={book.id} />)}
-      </div>
-    );
-  }
-
   return (
     <SiteLayout>
       <div className="knowledge-page public-author-page">
@@ -222,45 +89,29 @@ export default function PublicAuthorPage() {
           {authorContent}
 
           {authorState.status === 'success' && (
-            <section className="knowledge-catalog" aria-labelledby="author-books-title">
-              <div className="knowledge-section-heading">
-                <div>
-                  <p className="section-kicker">Публикации автора</p>
-                  <h2 id="author-books-title">Публичные книги</h2>
-                </div>
-                <p>{booksState.status === 'success' ? `${booksState.count} книг` : ''}</p>
-              </div>
-              {booksContent}
-              {booksState.status === 'success' && (
-                <CollectionPagination
-                  label="Страницы книг автора"
-                  page={booksPage}
-                  state={booksState}
-                  onPageChange={setBooksPage}
-                />
-              )}
-            </section>
-          )}
-
-          {authorState.status === 'success' && (
-            <section className="knowledge-catalog author-articles" aria-labelledby="author-articles-title">
-              <div className="knowledge-section-heading">
-                <div>
-                  <p className="section-kicker">Тексты автора</p>
-                  <h2 id="author-articles-title">Публичные статьи</h2>
-                </div>
-                <p>{articlesState.status === 'success' ? `${articlesState.count} статей` : ''}</p>
-              </div>
-              {articlesContent}
-              {articlesState.status === 'success' && (
-                <CollectionPagination
-                  label="Страницы статей автора"
-                  page={articlesPage}
-                  state={articlesState}
-                  onPageChange={setArticlesPage}
-                />
-              )}
-            </section>
+            <>
+              <BookCollection
+                id="author-books-title"
+                title="Публичные книги"
+                state={booksState}
+                page={booksPage}
+                onPageChange={setBooksPage}
+                paginationLabel="Страницы книг автора"
+                emptyTitle="У автора пока нет публичных книг."
+                errorTitle="Не удалось загрузить книги автора."
+              />
+              <ArticleCollection
+                id="author-articles-title"
+                className="author-articles"
+                title="Публичные статьи"
+                state={articlesState}
+                page={articlesPage}
+                onPageChange={setArticlesPage}
+                paginationLabel="Страницы статей автора"
+                emptyTitle="У автора пока нет публичных статей."
+                errorTitle="Не удалось загрузить статьи автора."
+              />
+            </>
           )}
         </div>
       </div>

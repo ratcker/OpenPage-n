@@ -2,7 +2,6 @@ from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.hashers import identify_hasher
 
 
-# Создание пользователей
 class UserManager(BaseUserManager):
     @classmethod
     def normalize_email(cls, email):
@@ -12,29 +11,24 @@ class UserManager(BaseUserManager):
     def get_by_natural_key(self, email):
         return self.get(email__iexact=self.normalize_email(email))
 
-    def create_user(self, email, password=None, **extra_fields):
+    def _new_user(self, email, **extra_fields):
         email = self.normalize_email(email)
         if not email:
             raise ValueError("Email должен быть указан.")
+        return self.model(email=email, **extra_fields)
 
-        user = self.model(email=email, **extra_fields)
+    def create_user(self, email, password=None, **extra_fields):
+        user = self._new_user(email, **extra_fields)
         user.set_password(password)
         user.save(using=self._db)
         return user
 
     def create_user_with_encoded_password(
-        self,
-        email,
-        encoded_password,
-        **extra_fields,
+        self, email, encoded_password, **extra_fields
     ):
-        email = self.normalize_email(email)
-        if not email:
-            raise ValueError("Email должен быть указан.")
-
+        # set_password() повторно захешировал бы пароль из заявки на регистрацию.
+        user = self._new_user(email, password=encoded_password, **extra_fields)
         identify_hasher(encoded_password)
-        # create_user() вызвал бы set_password() и повторно захешировал пароль.
-        user = self.model(email=email, password=encoded_password, **extra_fields)
         user.save(using=self._db)
         return user
 
