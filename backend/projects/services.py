@@ -112,6 +112,13 @@ def refresh_project_deletion(project):
     return _save_project_deletion(project, get_project_deletion(project.pk))
 
 
+def finalize_project_deletion(project):
+    status = get_project_deletion(project.pk)
+    if status != Project.DeletionStatus.DELETED:
+        raise EngineAPIError("Очистка инфраструктуры ещё не завершена.")
+    return _save_project_deletion(project, status)
+
+
 def sync_project(project):
     if project.deletion_status == Project.DeletionStatus.ACTIVE:
         try:

@@ -20,6 +20,7 @@ from django.urls import reverse
 
 from .engine_api import (
     EngineAPIError,
+    EngineNotFound,
     delete_project,
     get_project_deletion,
     purge_project,
@@ -131,11 +132,90 @@ class ProjectDeletionTests(TestCase):
         self.refresh_url = reverse(
             "admin:projects_project_refresh_deletion", args=[self.project.pk]
         )
+        self.purge_url = reverse("admin:projects_project_purge", args=[self.project.pk])
         self.change_url = reverse(
             "admin:projects_project_change", args=[self.project.pk]
         )
         self.list_url = reverse("admin:projects_project_changelist")
         self.client.force_login(self.admin)
+
+    @patch("projects.services.delete_project")
+    @patch("projects.services.purge_project")
+    @patch("projects.services.get_project_deletion", return_value="deleted")
+    def test_purge_button_removes_only_completed_project(self, status, purge, delete):
+        Project.objects.filter(pk=self.project.pk).update(
+            deletion_status="deleted", enabled=False
+        )
+        replacement = create_project(self.owner, "replacement")
+        for project in (self.project, replacement):
+            DeploymentApproval.objects.create(
+                project=project,
+                source_sha="a" * 40,
+                config_revision=1,
+                approved_by=self.admin,
+            )
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.admin)
+        page = client.get(self.change_url)
+        self.assertContains(page, f'action="{self.purge_url}"')
+        self.assertContains(page, "Окончательно удалить данные проекта")
+        self.assertNotContains(page, self.confirm_url)
+        self.assertEqual(client.get(self.purge_url).status_code, 405)
+        self.assertEqual(client.post(self.purge_url).status_code, 403)
+        purge.assert_not_called()
+        form = {"csrfmiddlewaretoken": client.cookies["csrftoken"].value}
+        for _ in range(2):
+            self.assertRedirects(client.post(self.purge_url, form), self.list_url)
+        status.assert_called_once_with(self.project.pk)
+        purge.assert_called_once_with(self.project.pk)
+        delete.assert_not_called()
+        self.assertEqual(Project.objects.get().pk, replacement.pk)
+        self.assertEqual(DeploymentApproval.objects.get().project_id, replacement.pk)
+
+    @patch("projects.services.purge_project")
+    @patch("projects.services.get_project_deletion")
+    def test_purge_rechecks_engine_and_keeps_project_on_failure(self, status, purge):
+        Project.objects.filter(pk=self.project.pk).update(
+            deletion_status="deleted", enabled=False
+        )
+        for result in (
+            "active",
+            "deleting",
+            EngineNotFound("HTTP 404"),
+            EngineAPIError("Таймаут"),
+        ):
+            with self.subTest(result=result):
+                status.side_effect = [result]
+                response = self.client.post(self.purge_url, follow=True)
+                self.assertContains(response, "Engine не подтвердил удаление")
+                purge.assert_not_called()
+                self.project.refresh_from_db()
+        status.side_effect = ["deleted", "deleted"]
+        purge.side_effect = [EngineAPIError("HTTP 409"), None]
+        self.assertContains(self.client.post(self.purge_url, follow=True), "HTTP 409")
+        self.project.refresh_from_db()
+        self.assertRedirects(self.client.post(self.purge_url), self.list_url)
+        self.assertFalse(Project.objects.exists())
+
+    @patch("projects.admin.get_project_state", side_effect=EngineNotFound("HTTP 404"))
+    @patch("projects.admin.get_project_deletion")
+    @patch("projects.services.get_project_deletion", return_value="deleted")
+    @patch("projects.services.purge_project")
+    def test_purge_button_for_stale_platform_state(self, purge, status, check, state):
+        check.side_effect = [EngineNotFound("HTTP 404"), "active", "deleted"]
+        self.assertNotContains(self.client.get(self.change_url), self.purge_url)
+        self.assertNotContains(self.client.get(self.change_url), self.purge_url)
+        self.assertContains(self.client.get(self.change_url), self.purge_url)
+        Project.objects.filter(pk=self.project.pk).update(
+            deletion_status="deleting", enabled=False
+        )
+        check.side_effect = ["deleting", "deleted"]
+        self.assertNotContains(self.client.get(self.change_url), self.purge_url)
+        self.assertContains(self.client.get(self.change_url), self.purge_url)
+        purge.assert_not_called()
+        self.assertRedirects(self.client.post(self.purge_url), self.list_url)
+        status.assert_called_once_with(self.project.pk)
+        purge.assert_called_once_with(self.project.pk)
 
     @patch("projects.services.purge_project")
     @patch("projects.services.get_project_deletion")
@@ -229,6 +309,9 @@ class ProjectDeletionTests(TestCase):
         self.assertEqual(
             self.client.post(self.confirm_url, {"confirm": "yes"}).status_code, 403
         )
+        Project.objects.filter(pk=self.project.pk).update(deletion_status="deleted")
+        self.assertNotContains(self.client.get(self.change_url), self.purge_url)
+        self.assertEqual(self.client.post(self.purge_url).status_code, 403)
         delete.assert_not_called()
 
     def test_admin_user_deletion_is_blocked_until_cleanup(self):
