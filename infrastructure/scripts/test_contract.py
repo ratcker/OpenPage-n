@@ -1,6 +1,5 @@
 """Проверка изменений требований без правок кода валидатора."""
 
-import os
 import shutil
 import subprocess
 import tempfile
@@ -8,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from envcheck import ROOT, CheckError, contract, production
-from test_env import CANARY, SEALED
+from test_env import CANARY, CLI_ENV, LOCAL_SECRETS, SEALED
 
 
 class ContractTests(unittest.TestCase):
@@ -180,22 +179,39 @@ class CliTests(unittest.TestCase):
         self.ini = self.root / "infrastructure/env.contract.ini"
         self.compose = self.root / "docker-compose.yml"
 
-    def run_cli(self, mode, expected):
+    def run_cli(self, mode, expected, *, env=LOCAL_SECRETS):
         result = subprocess.run(
             [self.root / "infrastructure/scripts/check-env", mode],
             cwd=self.root.parent,
+            check=False,
             text=True,
             capture_output=True,
-            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+            env=CLI_ENV | env,
         )
         self.assertNotIn(CANARY, result.stdout + result.stderr)
         self.assertEqual(result.returncode, expected, result.stderr)
         return result.stderr
 
+    def test_only_root_dotenv_supplies_engine_secrets(self):
+        template = (ROOT / ".env.example").read_text()
+        filled = template
+        for key, value in LOCAL_SECRETS.items():
+            self.assertEqual(template.count(f"\n{key}=\n"), 1, key)
+            filled = filled.replace(f"\n{key}=\n", f"\n{key}='{value}'\n")
+        (self.root / "engine/.env").write_text(filled)
+        root_env = self.root / ".env"
+        root_env.write_text(template)
+        self.run_cli("local", 1, env={})
+        root_env.write_text(filled)
+        self.run_cli("local", 0, env={})
+        for key in LOCAL_SECRETS:
+            with self.subTest(key=key):
+                self.assertIn(key, self.run_cli("local", 1, env={key: ""}))
+
     def insert_env(self, text):
         self.compose.write_text(
             self.compose.read_text().replace(
-                '      DJANGO_DEBUG:', f'      {text}\n      DJANGO_DEBUG:'
+                "      DJANGO_DEBUG:", f"      {text}\n      DJANGO_DEBUG:"
             )
         )
 
@@ -222,7 +238,7 @@ class CliTests(unittest.TestCase):
                 '\n// os.Getenv("IGNORED")\nvar setting = os.Getenv("NEW_GO_FLAG")\n'
             )
         with (self.root / "frontend/vite.config.js").open("a") as js:
-            js.write('\nconst feature = process.env.VITE_NEW_FLAG || false;\n')
+            js.write("\nconst feature = process.env.VITE_NEW_FLAG || false;\n")
         errors = self.run_cli("contract", 1)
         self.assertIn("NEW_GO_FLAG", errors)
         self.assertIn("VITE_NEW_FLAG", errors)

@@ -14,6 +14,12 @@ from envcheck import ROOT, CheckError, contract, local, production
 PRODUCTION = contract.load()["production"]
 CANARY = "never-print-in-a-diagnostic"
 SEALED = base64.b64encode(b"\x01\x00" + bytes(256 + 16)).decode()
+CLI_ENV = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
+LOCAL_SECRETS = {
+    "POSTGRES_PASSWORD": f"{CANARY}@:/?#%",
+    "DJANGO_SCHEDULER_TOKEN": f"{CANARY}-django",
+    **{key: f"{CANARY}-{service}" for service, key in local.CLIENTS.items()},
+}
 
 
 def cli(*args):
@@ -22,14 +28,14 @@ def cli(*args):
         cwd=ROOT.parent,
         text=True,
         capture_output=True,
-        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+        env=CLI_ENV | LOCAL_SECRETS,
         check=False,
     )
 
 
 class LocalTests(unittest.TestCase):
     def setUp(self):
-        # Только объявленные в репозитории значения. Не подхватываем .env разработчика.
+        # Не подхватываем .env разработчика.
         result = subprocess.run(
             [
                 "docker",
@@ -43,14 +49,36 @@ class LocalTests(unittest.TestCase):
             cwd=ROOT,
             capture_output=True,
             check=True,
-            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+            env=CLI_ENV | LOCAL_SECRETS,
         )
         self.services = json.loads(result.stdout)["services"]
 
-    def test_fresh_checkout(self):
+    def test_local_secrets_only_reach_consumers(self):
         self.assertEqual(local.validate(self.services), [])
+        consumers = {
+            "POSTGRES_PASSWORD": {"postgres", "migrate", "engine-api"},
+            "DJANGO_SCHEDULER_TOKEN": {"backend", "deploy-scheduler"},
+            **{key: {client, "engine-api"} for client, key in local.CLIENTS.items()},
+        }
+        for key, value in LOCAL_SECRETS.items():
+            actual = {
+                name
+                for name, service in self.services.items()
+                if value in service.get("environment", {}).values()
+            }
+            self.assertEqual(actual, consumers[key], key)
+        self.assertNotIn(CANARY, str(self.services["migrate"]["command"]))
+        self.assertNotIn(
+            CANARY, self.services["engine-api"]["environment"]["ENGINE_DATABASE_URL"]
+        )
         result = cli("local", "--env-file", "/dev/null")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_migration_password_mismatch(self):
+        self.services["migrate"]["environment"]["PGPASSWORD"] = "different"
+        errors = str(local.validate(self.services))
+        self.assertIn("migrate · PGPASSWORD", errors)
+        self.assertNotIn(CANARY, errors)
 
     def test_port_collision_and_invalid_dotenv(self):
         with tempfile.TemporaryDirectory() as folder:

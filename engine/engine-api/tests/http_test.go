@@ -307,7 +307,7 @@ func TestMigrationDown(t *testing.T) {
 	var gone bool
 	if err := db.QueryRowContext(ctx, `
 		SELECT count(*) = 0 FROM information_schema.tables
-		WHERE table_schema = current_schema() AND table_name IN ('projects', 'source_events', 'builds', 'deliveries')`).Scan(&gone); err != nil || !gone {
+		WHERE table_schema = current_schema() AND table_name IN ('projects', 'source_events', 'builds', 'deliveries', 'purged_project_ids')`).Scan(&gone); err != nil || !gone {
 		t.Fatalf("expected all Engine tables removed, got %t, err=%v", gone, err)
 	}
 }

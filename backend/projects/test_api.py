@@ -1,5 +1,5 @@
 import json
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError
@@ -65,9 +65,7 @@ class ProjectAPITests(APITestCase):
         self.assertEqual(self.client.get(self.url).status_code, 401)
 
     @override_settings(PROJECTS_BASE_DOMAIN=" Projects.Пример.РФ. ")
-    @patch(
-        "projects.serializers.get_project_state", return_value={"build_status": None}
-    )
+    @patch("projects.services.get_project_state", return_value={"build_status": None})
     @patch("projects.services.send_registration", return_value=1)
     def test_domain_preview_matches_registration_and_list(self, send, get_state):
         response = self.client.get(self.url)
@@ -109,7 +107,7 @@ class ProjectAPITests(APITestCase):
         register.assert_not_called()
         self.assertFalse(Project.objects.exists())
 
-    @patch("projects.serializers.get_project_state")
+    @patch("projects.services.get_project_state")
     def test_list_contains_only_the_current_users_project(self, get_state):
         self.create_project(owner=self.other, subdomain="other")
         self.assertEqual(self.client.get(self.url).json(), [])
@@ -135,9 +133,7 @@ class ProjectAPITests(APITestCase):
         get_state.assert_called_once_with(project.pk)
 
     @override_settings(PROJECTS_BASE_DOMAIN="")
-    @patch(
-        "projects.serializers.get_project_state", side_effect=EngineAPIError("Таймаут")
-    )
+    @patch("projects.services.get_project_state", side_effect=EngineAPIError("Таймаут"))
     def test_list_is_available_without_engine_or_a_configured_domain(self, get_state):
         project = self.create_project()
         response = self.client.get(self.url)
@@ -148,7 +144,7 @@ class ProjectAPITests(APITestCase):
         get_state.assert_called_once_with(project.pk)
 
     @patch(
-        "projects.serializers.get_project_state",
+        "projects.services.get_project_state",
         return_value={"build_status": "pending"},
     )
     @patch("projects.services.send_registration", return_value=1)
@@ -240,13 +236,14 @@ class ProjectAPITests(APITestCase):
                 self.assertEqual(response.json()["code"], code)
 
     @patch(
-        "projects.serializers.get_project_state",
+        "projects.services.get_project_state",
         return_value={"build_status": "pending"},
     )
     @patch("projects.services.send_registration", return_value=1)
+    @patch("projects.services.purge_project")
     @patch("projects.services.get_project_deletion")
     def test_list_refreshes_deletion_and_allows_another_project_after_cleanup(
-        self, deletion, send, get_state
+        self, deletion, purge, send, get_state
     ):
         project = self.create_project(
             registration_status="registered", deletion_status="deleting"
@@ -265,23 +262,25 @@ class ProjectAPITests(APITestCase):
 
         deletion.side_effect = None
         deletion.return_value = "deleted"
+        purge.side_effect = [EngineAPIError("Таймаут"), None]
         self.assertEqual(
-            self.client.get(self.url).json()[0]["deletion_status"], "deleted"
+            self.client.get(self.url).json()[0]["deletion_status"], "deleting"
         )
-        project.refresh_from_db()
-        self.assertEqual(project.deletion_status, "deleted")
-        latest = self.client.get(self.url)
-        self.assertEqual(latest.json()[0]["id"], str(project.pk))
-        self.assertEqual(deletion.call_count, 2)
+        self.assertEqual(
+            self.post(subdomain="new-project").json()["code"], "project_limit"
+        )
+        self.assertEqual(self.client.get(self.url).json(), [])
+        self.assertEqual(self.client.get(self.url).json(), [])
+        self.assertFalse(Project.objects.filter(pk=project.pk).exists())
+        self.assertEqual(deletion.call_count, 3)
+        self.assertEqual(purge.call_args_list, [call(project.pk)] * 2)
 
-        response = self.post(subdomain="new-project")
+        response = self.post()
         self.assertEqual(response.status_code, 201)
         self.assertEqual(self.client.get(self.url).json(), [response.json()])
-        self.assertEqual(Project.objects.filter(owner=self.owner).count(), 2)
+        self.assertEqual(Project.objects.filter(owner=self.owner).count(), 1)
 
-    @patch(
-        "projects.serializers.get_project_state", side_effect=EngineAPIError("Таймаут")
-    )
+    @patch("projects.services.get_project_state", side_effect=EngineAPIError("Таймаут"))
     @patch(
         "projects.services.send_registration",
         side_effect=EngineRegistrationError("Таймаут"),
@@ -302,6 +301,32 @@ class ProjectAPITests(APITestCase):
         self.assertEqual(self.client.get(self.url).json(), [data["project"]])
         self.assertEqual(self.post(subdomain="another").json()["code"], "project_limit")
         send.assert_called_once()
+
+    @patch("projects.engine_api.HTTPConnection")
+    def test_only_confirmed_purged_uuid_reconciles_active_ghost(self, connection):
+        project = self.create_project(registration_status="registered")
+        response = (
+            connection.return_value.getresponse.return_value.__enter__.return_value
+        )
+        response.status = 404
+        self.assertEqual(self.client.get(self.url).json()[0]["id"], str(project.pk))
+        project.refresh_from_db()
+        self.assertEqual(project.deletion_status, "active")
+        self.assertEqual(connection.return_value.request.call_count, 2)
+
+        def respond(method, path, **kwargs):
+            response.status = {
+                ("GET", "state"): 404,
+                ("GET", "deletion"): 200,
+                ("POST", "purge"): 204,
+            }[(method, path.split("/")[-1])]
+            response.read.return_value = json.dumps(
+                {"id": str(project.pk), "status": "deleted"}
+            ).encode()
+
+        connection.return_value.request.side_effect = respond
+        self.assertEqual(self.client.get(self.url).json(), [])
+        self.assertFalse(Project.objects.exists())
 
     @patch("projects.services.seal_secret", side_effect=SecretEncryptionError("Сбой"))
     def test_post_reports_encryption_failure_without_saving_a_project(self, seal):
@@ -349,3 +374,71 @@ class ProjectSchemaTests(SimpleTestCase):
         self.assertEqual(
             components["DeletionStatusEnum"]["enum"], ["active", "deleting", "deleted"]
         )
+
+
+@override_settings(
+    ENGINE_API_URL="http://engine:4444", ENGINE_PLATFORM_TOKEN="test-only"
+)
+class ProjectBuildTests(APITestCase):
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user(
+            email="build@example.org", name="Dev"
+        )
+        self.project = Project.objects.create(
+            name="Build",
+            owner=self.owner,
+            subdomain="build",
+            repo_url="https://example.org/repo",
+            config={},
+            registration_status="registered",
+        )
+        self.url = reverse("project_builds", args=[self.project.pk])
+        self.client.force_authenticate(self.owner)
+        self.body = {
+            "observed_revision": 2,
+            "config_revision": 3,
+            "last_build_id": None,
+        }
+
+    @patch("projects.engine_api._request")
+    def test_owner_only(self, call):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        self.client.force_authenticate(
+            get_user_model().objects.create_user(
+                email="other@example.org", name="Other"
+            )
+        )
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(
+            self.client.post(self.url, self.body, format="json").status_code, 404
+        )
+        self.client.force_authenticate(self.owner)
+        Project.objects.filter(pk=self.project.pk).update(deletion_status="deleting")
+        self.assertEqual(
+            self.client.post(self.url, self.body, format="json").status_code, 404
+        )
+        call.assert_not_called()
+
+    @patch("projects.engine_api._request")
+    def test_history_and_revision_check(self, call):
+        call.return_value = (
+            200,
+            {"id": str(self.project.pk), "builds": [], **self.body},
+        )
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        call.return_value = (409, {})
+        self.assertEqual(
+            self.client.post(self.url, self.body, format="json").status_code, 409
+        )
+        call.return_value = (202, {"id": str(self.project.pk)})
+        self.assertEqual(
+            self.client.post(
+                self.url, {**self.body, "config": {"ignored": True}}, format="json"
+            ).status_code,
+            202,
+        )
+        self.assertEqual(json.loads(call.call_args.args[3]), self.body)
+        self.assertEqual(self.client.post(self.url, {}, format="json").status_code, 400)

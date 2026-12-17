@@ -19,6 +19,10 @@ class EngineAPIError(RuntimeError):
     pass
 
 
+class EngineNotFound(EngineAPIError):
+    pass
+
+
 class EngineRegistrationError(EngineAPIError):
     project_id = None
 
@@ -116,8 +120,12 @@ def _request(method, path, statuses, body=None):
             )
             with http.getresponse() as response:
                 http_status = response.status
+                if http_status == 404:
+                    raise EngineNotFound("Engine API вернул HTTP 404.")
                 if http_status not in statuses:
                     raise EngineAPIError(f"Engine API вернул HTTP {http_status}.")
+                if http_status == 204:
+                    return http_status, None
                 data = response.read(MAX_RESPONSE_BYTES + 1)
     except TimeoutError:
         raise EngineAPIError("Истекло время ожидания Engine API.") from None
@@ -205,3 +213,33 @@ def delete_project(project_id):
 def get_project_deletion(project_id):
     _, result = _request("GET", f"/internal/v1/projects/{project_id}/deletion", (200,))
     return _project_deletion_status(project_id, result, DELETION_STATUSES)
+
+
+def purge_project(project_id):
+    _request("POST", f"/internal/v1/projects/{project_id}/purge", (204,))
+
+
+def build_history(project_id):
+    _, result = _request("GET", f"/internal/v1/projects/{project_id}/builds", (200,))
+    if (
+        result.get("id") != str(project_id)
+        or not isinstance(result.get("builds"), list)
+        or not _valid_revision(result.get("observed_revision"))
+        or not _valid_revision(result.get("config_revision"))
+    ):
+        raise EngineAPIError("Некорректная история сборок.")
+    return result
+
+
+def queue_build(project_id, revisions):
+    code, result = _request(
+        "POST",
+        f"/internal/v1/projects/{project_id}/builds",
+        (202, 409),
+        json.dumps(revisions).encode("ascii"),
+    )
+    if code == 409:
+        return None
+    if not isinstance(result.get("id"), str):
+        raise EngineAPIError("Некорректный ответ при запуске сборки.")
+    return {"id": result["id"]}

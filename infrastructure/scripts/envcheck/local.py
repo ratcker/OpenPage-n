@@ -30,6 +30,11 @@ def argument(service, flag):
 
 
 def check_database(env, services, errors):
+    for service in ("engine-api", "migrate"):
+        if env[service].get("PGPASSWORD") != env["postgres"].get("POSTGRES_PASSWORD"):
+            errors.append(
+                f"{service} · PGPASSWORD не совпадает с postgres · POSTGRES_PASSWORD"
+            )
     dsn = env["engine-api"].get("ENGINE_DATABASE_URL")
     if not present(dsn):
         return
@@ -39,11 +44,13 @@ def check_database(env, services, errors):
             db.scheme not in ("postgres", "postgresql")
             or db.hostname != "postgres"
             or db.port not in (None, 5432)
+            or db.password is not None
+            or db.query != "sslmode=disable"
+            or db.fragment
         ):
             raise ValueError
         fields = {
             "POSTGRES_USER": db.username,
-            "POSTGRES_PASSWORD": db.password,
             "POSTGRES_DB": db.path[1:],
         }
         for key, part in fields.items():
@@ -282,15 +289,16 @@ def check(env_file, running, rules=None):
         compose += ["--env-file", str(env_file.resolve())]
     result = capture([*compose, "config", "--format", "json"])
     if result.returncode:
-        # Compose останавливается на первой подстановке ${VAR:?}. Текст после имени
-        # (в том числе сообщение разработчика) может содержать значения.
-        missing = re.search(
+        # Compose может сообщить об одной переменной сразу у нескольких сервисов.
+        # Текст после имени может содержать значения.
+        missing = re.findall(
             rb"required variable ([A-Za-z_][A-Za-z_0-9]*) is missing a value",
             result.stderr,
         )
         if missing:
             return [
-                f"Compose · задайте {missing[1].decode()} в окружении или файле .env"
+                f"Compose · задайте {key.decode()} в окружении или корневом .env"
+                for key in sorted(set(missing))
             ]
         raise CheckError(
             "Не удалось разобрать Docker Compose. Проверьте плагин Compose, YAML, .env и порты "

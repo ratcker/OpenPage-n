@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import SiteLayout from '../../components/SiteLayout.jsx';
 import { projectAddress } from './projectDomain.js';
+import BuildHistory from './BuildHistory.jsx';
 import useProjects from './useProjects.js';
 
 const registrationLabels = {
@@ -17,11 +18,6 @@ const buildLabels = {
   succeeded: 'Сборка успешна',
   failed: 'Ошибка сборки',
   superseded: 'Сборка устарела',
-};
-
-const deletionLabels = {
-  deleting: 'Проект удаляется',
-  deleted: 'Проект удалён',
 };
 
 const notices = {
@@ -54,19 +50,16 @@ function ProjectId({ id }) {
 
 export default function ProjectsPage() {
   const { state } = useLocation();
-  const { projects, loading, error, reload } = useProjects();
+  const { projects, removed, loading, error, reload } = useProjects();
   const notice = state?.notice;
-  const project = projects?.[0];
+  const isDeleted = removed || projects?.[0]?.deletion_status === 'deleted';
+  const project = isDeleted ? null : projects?.[0];
   const isDeleting = project?.deletion_status === 'deleting';
-  const isDeleted = project?.deletion_status === 'deleted';
-  const deletionLabel = isDeleting || isDeleted ? deletionLabels[project.deletion_status] : null;
-  const shouldRefresh = isDeleting || (!isDeleted && (
-    project?.registration_status === 'pending'
+  const shouldRefresh = isDeleting || project?.registration_status === 'pending'
     || (project?.registration_status === 'registered'
-      && [null, 'pending', 'running'].includes(project.build_status))
-  ));
+      && [null, 'pending', 'running'].includes(project.build_status));
   const registrationIssue = ['pending', 'failed'].includes(project?.registration_status);
-  const statusLabel = deletionLabel ?? (registrationIssue
+  const statusLabel = isDeleting ? 'Проект удаляется' : (registrationIssue
     ? registrationLabels[project.registration_status]
     : buildLabels[project?.build_status] ?? 'Статус сборки недоступен');
   const createLink = <Link className="primary-button" to="/projects/new">Создать проект</Link>;
@@ -83,10 +76,9 @@ export default function ProjectsPage() {
         <Link className="projects-back" to="/hub">← Хаб</Link>
         <header className="projects-heading">
           <h1>Мои проекты</h1>
-          {isDeleted && createLink}
         </header>
 
-        {Object.hasOwn(notices, notice) && (
+        {project && (!isDeleting || notice === 'limit') && Object.hasOwn(notices, notice) && (
           <p className="projects-notice" role="status">{notices[notice]}</p>
         )}
         {loading && projects === null && <p role="status">Загружаем проекты…</p>}
@@ -100,9 +92,9 @@ export default function ProjectsPage() {
             )}
           </div>
         )}
-        {projects?.length === 0 && !error && !loading && (
+        {(isDeleted || projects?.length === 0) && !error && !loading && (
           <section className="projects-panel">
-            <h2>У вас пока нет проектов</h2>
+            <h2 aria-live="polite">{isDeleted ? 'Проект удалён' : 'У вас пока нет проектов'}</h2>
             <p>Подключите репозиторий, чтобы создать проект.</p>
             {createLink}
           </section>
@@ -112,14 +104,12 @@ export default function ProjectsPage() {
             <header className="ribbon-heading">
               <h2>{project.name}</h2>
               <div className="ribbon-status">
-                <span className="build-state" data-state={deletionLabel ? 'deleting' : registrationIssue ? project.registration_status : project.build_status} aria-live="polite">
+                <span className="build-state" data-state={isDeleting ? 'deleting' : registrationIssue ? project.registration_status : project.build_status} aria-live="polite">
                   {statusLabel}
                 </span>
-                {!isDeleted && (
-                  <button type="button" className="projects-button" onClick={reload} disabled={loading}>
-                    {loading ? 'Обновляем…' : 'Обновить статус'}
-                  </button>
-                )}
+                <button type="button" className="projects-button" onClick={reload} disabled={loading}>
+                  {loading ? 'Обновляем…' : 'Обновить статус'}
+                </button>
               </div>
             </header>
             <dl className="ribbon-track">
@@ -132,10 +122,13 @@ export default function ProjectsPage() {
                 <dd>{project.domain ? <code>{projectAddress(project.domain)}</code> : 'Домен не указан'}</dd>
               </div>
             </dl>
-            {(!deletionLabel || project.registration_status === 'registered') && (
+            {!isDeleting && project.registration_status === 'registered' && (
+              <BuildHistory key={project.id} project={project} labels={buildLabels} reload={reload} />
+            )}
+            {(!isDeleting || project.registration_status === 'registered') && (
               <details className="project-technical">
                 <summary>Технические сведения</summary>
-                {!deletionLabel && <p>Регистрация · {registrationLabels[project.registration_status] ?? 'Статус недоступен'}</p>}
+                {!isDeleting && <p>Регистрация · {registrationLabels[project.registration_status] ?? 'Статус недоступен'}</p>}
                 {project.registration_status === 'registered' && <ProjectId key={project.id} id={project.id} />}
               </details>
             )}

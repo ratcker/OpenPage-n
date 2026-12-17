@@ -27,6 +27,9 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -97,3 +100,15 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: openpage-local-deploy
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: trivy-db
+  namespace: openpage-ci
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 8Gi

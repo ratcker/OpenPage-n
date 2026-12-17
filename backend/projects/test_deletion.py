@@ -7,6 +7,7 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.db import IntegrityError, close_old_connections, connections, transaction
+from django.db.models.signals import post_delete
 from django.test import (
     Client,
     SimpleTestCase,
@@ -17,8 +18,13 @@ from django.test import (
 )
 from django.urls import reverse
 
-from .engine_api import EngineAPIError, delete_project, get_project_deletion
-from .models import Project
+from .engine_api import (
+    EngineAPIError,
+    delete_project,
+    get_project_deletion,
+    purge_project,
+)
+from .models import DeploymentApproval, Project
 from .services import (
     refresh_project_deletion,
     request_project_deletion,
@@ -60,6 +66,9 @@ class EngineDeletionTests(SimpleTestCase):
             ).encode()
             self.assertEqual(get_project_deletion(project_id), state)
         self.assertEqual(delete_project(project_id), "deleted")
+        response.status = 204
+        response.read.return_value = b""
+        purge_project(project_id)
         headers = {"Authorization": "Bearer platform-token"}
         self.assertEqual(
             connection.request.call_args_list,
@@ -67,8 +76,18 @@ class EngineDeletionTests(SimpleTestCase):
                 call("DELETE", path, body=None, headers=headers),
                 *[call("GET", f"{path}/deletion", body=None, headers=headers)] * 3,
                 call("DELETE", path, body=None, headers=headers),
+                call("POST", f"{path}/purge", body=None, headers=headers),
             ],
         )
+
+    @patch("projects.engine_api.HTTPConnection")
+    def test_only_204_confirms_purge(self, connection_class):
+        response = connection_class.return_value.getresponse.return_value.__enter__.return_value
+        response.read.return_value = b'{"status":"deleted"}'
+        for code in (200, 202, 401, 404, 409, 500, 503):
+            with self.subTest(code=code), self.assertRaises(EngineAPIError):
+                response.status = code
+                purge_project(uuid4())
 
     @patch("projects.engine_api.HTTPConnection")
     def test_does_not_accept_wrong_project_or_unconfirmed_deletion(
@@ -118,10 +137,11 @@ class ProjectDeletionTests(TestCase):
         self.list_url = reverse("admin:projects_project_changelist")
         self.client.force_login(self.admin)
 
+    @patch("projects.services.purge_project")
     @patch("projects.services.get_project_deletion")
     @patch("projects.services.delete_project", return_value="deleting")
     def test_admin_requires_confirmation_and_csrf_then_keeps_project_until_engine_finishes(
-        self, delete, get_deletion
+        self, delete, get_deletion, purge
     ):
         self.client = Client(enforce_csrf_checks=True)
         self.client.force_login(self.admin)
@@ -153,22 +173,21 @@ class ProjectDeletionTests(TestCase):
             self.assertFalse(self.project.enabled)
         self.assertEqual(delete.call_args_list, [call(self.project.pk)] * 2)
         get_deletion.assert_not_called()
+        purge.assert_not_called()
         page = self.client.get(self.change_url)
         self.assertContains(page, "Обновить состояние удаления")
         self.assertContains(page, "Удаляется")
 
         self.assertEqual(self.client.get(self.refresh_url).status_code, 405)
         get_deletion.return_value = "deleted"
-        self.assertEqual(
-            self.client.post(
-                self.refresh_url, {"csrfmiddlewaretoken": token}
-            ).status_code,
-            302,
+        self.assertRedirects(
+            self.client.post(self.refresh_url, {"csrfmiddlewaretoken": token}),
+            self.list_url,
         )
-        self.project.refresh_from_db()
-        self.assertEqual(self.project.deletion_status, "deleted")
+        self.assertFalse(Project.objects.filter(pk=self.project.pk).exists())
+        purge.assert_called_once_with(self.project.pk)
         get_deletion.assert_called_once_with(self.project.pk)
-        self.assertEqual(self.client.post(self.confirm_url, form).status_code, 302)
+        self.assertRedirects(self.client.post(self.confirm_url, form), self.list_url)
         self.assertEqual(delete.call_count, 2)
 
     @patch("projects.services.delete_project")
@@ -224,10 +243,11 @@ class ProjectDeletionTests(TestCase):
         self.project.refresh_from_db()
         self.assertIsNone(self.project.owner_id)
 
+    @patch("projects.services.purge_project")
     @patch("projects.services.get_project_deletion")
     @patch("projects.services.delete_project", side_effect=EngineAPIError("Таймаут"))
     def test_failed_delete_requires_confirmation_and_can_be_reconciled_later(
-        self, delete, get_deletion
+        self, delete, get_deletion, purge
     ):
         for status in ("active", EngineAPIError("Недоступно")):
             get_deletion.side_effect = [status]
@@ -247,19 +267,142 @@ class ProjectDeletionTests(TestCase):
         self.assertEqual(refresh_project_deletion(self.project), "deleted")
         get_deletion.return_value = "deleting"
         self.assertEqual(refresh_project_deletion(stale), "deleted")
-        self.assertEqual(Project.objects.get(pk=stale.pk).deletion_status, "deleted")
+        purge.assert_called_once_with(stale.pk)
+        self.assertFalse(Project.objects.filter(pk=stale.pk).exists())
 
+    @patch("projects.services.purge_project")
     @patch("projects.services.get_project_deletion", return_value="deleted")
     def test_admin_can_refresh_active_project_after_both_responses_were_lost(
-        self, get_deletion
+        self, get_deletion, purge
     ):
-        self.assertEqual(self.client.post(self.refresh_url).status_code, 302)
-        self.project.refresh_from_db()
-        self.assertEqual(self.project.deletion_status, "deleted")
+        self.assertRedirects(self.client.post(self.refresh_url), self.list_url)
+        self.assertFalse(Project.objects.filter(pk=self.project.pk).exists())
+        purge.assert_called_once_with(self.project.pk)
         get_deletion.assert_called_once_with(self.project.pk)
 
 
+@override_settings(DJANGO_SCHEDULER_TOKEN="scheduler-token")
+class ReconcileDeletionTests(TransactionTestCase):
+    def setUp(self):
+        self.url = reverse("reconcile-deletions")
+        self.owner = get_user_model().objects.create_user(
+            email="owner@example.com", name="Владелец"
+        )
+        self.project = create_project(
+            self.owner, deletion_status="deleting", enabled=False
+        )
+
+    def reconcile(self):
+        return Client().post(
+            self.url, headers={"Authorization": "Bearer scheduler-token"}
+        )
+
+    @patch("projects.services.get_project_deletion")
+    @patch("projects.services.purge_project")
+    def test_scheduler_auth_and_unconfirmed_cleanup(self, purge, deletion):
+        self.assertEqual(self.client.get(self.url).status_code, 405)
+        self.assertEqual(self.client.post(self.url).status_code, 401)
+        self.assertEqual(
+            self.client.post(
+                self.url, headers={"Authorization": "Bearer other"}
+            ).status_code,
+            401,
+        )
+        deletion.assert_not_called()
+        deletion.side_effect = ["deleting", "active", EngineAPIError("HTTP 404")]
+        for expected in [200, 200, 503]:
+            self.assertEqual(self.reconcile().status_code, expected)
+            self.project.refresh_from_db()
+            self.assertEqual(self.project.deletion_status, "deleting")
+        purge.assert_not_called()
+
+    @patch("projects.services.get_project_deletion", return_value="deleted")
+    @patch("projects.services.purge_project")
+    def test_retry_after_engine_purge_and_local_rollback(self, purge, deletion):
+        other = create_project(self.owner, "previous", deletion_status="deleted")
+        for project in (self.project, other):
+            DeploymentApproval.objects.create(
+                project=project,
+                source_sha="a" * 40,
+                config_revision=1,
+                approved_by=self.owner,
+            )
+
+        def fail_delete(**kwargs):
+            raise IntegrityError("rollback")
+
+        post_delete.connect(fail_delete, sender=Project)
+        try:
+            with self.assertRaises(IntegrityError):
+                self.reconcile()
+        finally:
+            post_delete.disconnect(fail_delete, sender=Project)
+        purge.assert_called_once_with(self.project.pk)
+        self.assertEqual(DeploymentApproval.objects.count(), 2)
+        self.assertEqual(Project.objects.count(), 2)
+        # Повторный запрос использует состояние БД после сбоя, включая старые deleted.
+        self.assertEqual(self.reconcile().status_code, 200)
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+        self.assertFalse(DeploymentApproval.objects.filter(project=other).exists())
+        self.assertTrue(
+            DeploymentApproval.objects.filter(project=self.project).exists()
+        )
+        self.assertEqual(self.reconcile().status_code, 200)
+        self.assertEqual(self.reconcile().status_code, 200)
+        self.assertEqual(
+            purge.call_args_list,
+            [call(self.project.pk), call(other.pk), call(self.project.pk)],
+        )
+        self.assertEqual(deletion.call_count, 3)
+        self.assertFalse(Project.objects.exists())
+        self.assertFalse(DeploymentApproval.objects.exists())
+        self.owner.refresh_from_db()
+
+    @patch("projects.services.get_project_deletion", return_value="deleted")
+    @patch(
+        "projects.services.purge_project",
+        side_effect=[EngineAPIError("lost response"), None],
+    )
+    def test_purge_timeout_retries_without_user_and_keeps_other_projects(
+        self, purge, deletion
+    ):
+        other = create_project(None, "orphan", deletion_status="deleted")
+        Project.objects.filter(pk=self.project.pk).update(
+            deletion_status="active", enabled=True
+        )
+        self.assertEqual(self.reconcile().status_code, 503)
+        self.assertTrue(Project.objects.filter(pk=other.pk).exists())
+        self.assertEqual(self.reconcile().json(), {"ok": True})
+        self.assertEqual(purge.call_args_list, [call(other.pk)] * 2)
+        self.assertEqual(Project.objects.get().pk, self.project.pk)
+
+
 class ProjectDeletionConcurrencyTests(TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update")
+    @patch("projects.services.get_project_deletion", return_value="deleted")
+    def test_concurrent_refresh_after_cleanup(self, deletion):
+        owner = get_user_model().objects.create_user(
+            email="owner@example.com", name="Владелец"
+        )
+        project = create_project(owner, deletion_status="deleting", enabled=False)
+        ready = Barrier(2, timeout=5)
+
+        def refresh(pk):
+            close_old_connections()
+            try:
+                return refresh_project_deletion(Project.objects.get(pk=pk))
+            finally:
+                connections.close_all()
+
+        with patch(
+            "projects.services.purge_project", side_effect=lambda pk: ready.wait()
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(
+                    list(pool.map(refresh, [project.pk] * 2)), ["deleted"] * 2
+                )
+        self.assertFalse(Project.objects.exists())
+
     @skipUnlessDBFeature("has_select_for_update")
     def test_only_one_concurrent_replacement_after_cleanup(self):
         owner = get_user_model().objects.create_user(

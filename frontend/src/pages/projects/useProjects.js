@@ -16,7 +16,12 @@ export default function useProjects() {
     setError(false);
     getProjects()
       .then((data) => {
-        if (active) setResult(data);
+        if (active) {
+          setResult((previous) => ({
+            ...data,
+            removed: previous.projects?.length > 0 && data.projects.length === 0,
+          }));
+        }
       })
       .catch(() => {
         if (active) setError(true);

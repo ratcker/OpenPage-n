@@ -146,12 +146,11 @@ describe('Мои проекты', () => {
   it('отслеживает удаление, скрывает сборку и открывает форму после завершения', async () => {
     vi.useFakeTimers();
     const deleting = { ...project, deletion_status: 'deleting', build_status: 'succeeded' };
-    const deleted = { ...project, deletion_status: 'deleted', build_status: 'running' };
     const get = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(jsonResponse([project])))
       .mockImplementationOnce(() => Promise.resolve(jsonResponse([deleting])))
       .mockImplementationOnce(() => Promise.resolve(jsonResponse([deleting])))
-      .mockImplementation(() => Promise.resolve(jsonResponse([deleted])));
+      .mockImplementation(() => Promise.resolve(jsonResponse([])));
     mockProjects(get);
     await act(async () => renderPage());
     expect(screen.getByText('В очереди')).toBeInTheDocument();
@@ -169,6 +168,9 @@ describe('Мои проекты', () => {
     expect(screen.getByText('Проект удалён')).toBeInTheDocument();
     expect(screen.queryByText('Сборка')).not.toBeInTheDocument();
     expect(screen.queryByText('Выполняется')).not.toBeInTheDocument();
+    expect(screen.queryByText(project.name)).not.toBeInTheDocument();
+    expect(screen.queryByText(project.repo_url)).not.toBeInTheDocument();
+    expect(screen.queryByText(project.id)).not.toBeInTheDocument();
     await act(async () => vi.advanceTimersByTimeAsync(30000));
     expect(get).toHaveBeenCalledTimes(4);
 
@@ -447,4 +449,33 @@ describe('Создание проекта', () => {
     expect(await screen.findByText('У вас уже есть проект. На аккаунт доступен один проект.')).toBeInTheDocument();
     expect(screen.queryByRole('form', { name: 'Создание проекта' })).not.toBeInTheDocument();
   });
+});
+
+it('показывает диагностику и повторяет только выбранную ревизию сборки', async () => {
+  saveSession(mockSession);
+  const history = {
+    enabled: true, sha: '1234567890abcdef', observed_revision: 4, config_revision: 2, last_build_id: 'old',
+    builds: [{
+      id: 'old', sha: '1234567890abcdef', config_revision: 2, attempt: 3,
+      created_at: '2026-01-01T10:00:00Z', status: 'failed', failed_service: 'frontend',
+      failure_kind: 'transient',
+      diagnostics: { frontend: [{ stage: 'checkout', reason: 'Error', exit_code: 128, events: ['Network timeout'] }] },
+    }],
+  };
+  const builds = `/api/projects/${project.id}/builds/`;
+  const api = vi.fn(async (url, options) => {
+    if (url === '/api/projects/') return projectList([{ ...project, build_status: 'failed' }]);
+    if (url === builds && options.method === 'POST') return jsonResponse({ id: 'new' });
+    return jsonResponse(history);
+  });
+  vi.stubGlobal('fetch', api);
+  renderPage();
+  const user = userEvent.setup();
+  await user.click(await screen.findByText('Сборки и диагностика'));
+  expect(await screen.findByText(/Network timeout/)).toBeInTheDocument();
+  expect(screen.getByText(/код 128/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Повторить сборку' }));
+  expect(api).toHaveBeenCalledWith(builds, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ observed_revision: 4, config_revision: 2, last_build_id: 'old' }),
+  }));
 });

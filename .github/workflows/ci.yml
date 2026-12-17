@@ -23,7 +23,7 @@ jobs:
 
       - name: Check environment contract and Compose
         run: |
-          ./infrastructure/scripts/check-env local --env-file /dev/null
+          ./infrastructure/scripts/check-env contract
           python3 -B -m unittest discover -s infrastructure/scripts
 
       - name: Detect changed components

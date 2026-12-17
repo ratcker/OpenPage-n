@@ -12,6 +12,7 @@ import (
 var (
 	deletionSteps       = [...]string{"gitops", "argocd", "namespace", "ghcr"}
 	errDeletionConflict = errors.New("project deletion is not ready or cleanup step is out of order")
+	errPurgeConflict    = errors.New("project cleanup, builds, or deliveries are incomplete")
 )
 
 type projectDeletion struct {
@@ -42,6 +43,10 @@ const cleanupReady = `
 const projectDeletionByID = `SELECT ` + deletionColumns + `, (` + cleanupReady + `)
 	FROM projects p WHERE p.id = $1`
 
+// Платформа может впервые запросить итог удаления уже после purge.
+const purgedDeletionByID = `SELECT id, 'deleted', $2::smallint, NULL, NULL, NULL, false
+	FROM purged_project_ids WHERE id = $1`
+
 func (a api) deleteProject(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
@@ -53,10 +58,18 @@ func (a api) deleteProject(w http.ResponseWriter, r *http.Request, id string) {
 	writeResult(w, status, deletion, err)
 }
 
+func (a api) purgeProject(w http.ResponseWriter, r *http.Request, id string) {
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+	err := purgeProject(ctx, a.db, id)
+	writeResult(w, http.StatusNoContent, nil, err)
+}
+
 func (a api) projectDeletion(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
-	deletion, err := scanProjectDeletion(a.db.QueryRowContext(ctx, projectDeletionByID, id))
+	const query = projectDeletionByID + " UNION ALL " + purgedDeletionByID
+	deletion, err := scanProjectDeletion(a.db.QueryRowContext(ctx, query, id, len(deletionSteps)))
 	w.Header().Set("Cache-Control", "no-store")
 	writeResult(w, http.StatusOK, deletion, err)
 }
@@ -125,6 +138,9 @@ func requestProjectDeletion(ctx context.Context, db *sql.DB, id string) (project
 
 	// Выдача сборки и начало доставки тоже блокируют строку проекта.
 	status, err := lockProjectLifecycle(ctx, tx, id)
+	if errors.Is(err, errNotFound) {
+		return purgedDeletion(ctx, tx, id)
+	}
 	if err != nil {
 		return projectDeletion{}, err
 	}
@@ -153,7 +169,11 @@ func recordCleanupStep(ctx context.Context, db *sql.DB, id string, step int) (pr
 		return projectDeletion{}, err
 	}
 	defer tx.Rollback()
-	if _, err := lockProjectLifecycle(ctx, tx, id); err != nil {
+	_, err = lockProjectLifecycle(ctx, tx, id)
+	if errors.Is(err, errNotFound) {
+		return purgedDeletion(ctx, tx, id)
+	}
+	if err != nil {
 		return projectDeletion{}, err
 	}
 	d, err := scanProjectDeletion(tx.QueryRowContext(ctx, projectDeletionByID, id))
@@ -183,4 +203,65 @@ func commitDeletion(ctx context.Context, tx *sql.Tx, id string) (projectDeletion
 		return d, err
 	}
 	return d, tx.Commit()
+}
+
+func purgedDeletion(ctx context.Context, tx *sql.Tx, id string) (projectDeletion, error) {
+	return scanProjectDeletion(tx.QueryRowContext(ctx, purgedDeletionByID, id, len(deletionSteps)))
+}
+
+func purgeProject(ctx context.Context, db *sql.DB, id string) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	status, err := lockProjectLifecycle(ctx, tx, id)
+	if errors.Is(err, errNotFound) {
+		// В том числе если дождались завершения параллельного purge.
+		_, err = purgedDeletion(ctx, tx, id)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if status != "deleted" {
+		return errPurgeConflict
+	}
+
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO purged_project_ids (id)
+		SELECT p.id FROM projects p
+		WHERE p.id = $1 AND NOT p.enabled AND p.cleanup_step = $2
+		  AND p.deletion_completed_at IS NOT NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM builds b LEFT JOIN deliveries d ON d.build_id = b.id
+		      WHERE b.project_id = p.id AND (
+		          b.status NOT IN ('succeeded', 'failed', 'superseded')
+		          OR d.status NOT IN ('published', 'superseded')
+		          OR EXISTS (
+		              SELECT 1 FROM jsonb_object_keys(b.pipeline_runs) AS run(service)
+		              WHERE b.pipeline_run_cleanup -> run.service IS DISTINCT FROM 'true'::jsonb
+		          )
+		      )
+		  )
+		RETURNING id`, id, len(deletionSteps)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errPurgeConflict
+	}
+	if err != nil {
+		return err
+	}
+
+	for _, query := range []string{
+		"DELETE FROM deliveries d USING builds b WHERE d.build_id = b.id AND b.project_id = $1",
+		"DELETE FROM builds WHERE project_id = $1",
+		"DELETE FROM source_events WHERE project_id = $1",
+		"DELETE FROM projects WHERE id = $1",
+	} {
+		if _, err := tx.ExecContext(ctx, query, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
-from projects.views import authorize_deployment
+from projects.views import authorize_deployment, reconcile_deletions
 
 admin.site.site_header = 'Опенпейч'
 admin.site.site_title = 'Администрирование Опенпейч'
@@ -14,6 +14,11 @@ urlpatterns = [
     path('api/auth/', include('accounts.urls')),
     path('api/knowledge/', include('knowledge.urls')),
     path('api/projects/', include('projects.urls')),
+    path(
+        'api/internal/projects/reconcile-deletions/',
+        reconcile_deletions,
+        name='reconcile-deletions',
+    ),
     path(
         'api/internal/deployments/authorize/',
         authorize_deployment,

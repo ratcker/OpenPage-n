@@ -30,7 +30,10 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken
 	mux := http.NewServeMux()
 	mux.Handle("POST /internal/v1/projects", serviceAuth(platformToken, a.createProject))
 	mux.Handle("DELETE /internal/v1/projects/{id}", serviceAuth(platformToken, withID(a.deleteProject)))
+	mux.Handle("POST /internal/v1/projects/{id}/purge", serviceAuth(platformToken, withID(a.purgeProject)))
 	mux.Handle("GET /internal/v1/projects/{id}/deletion", serviceAuth(platformToken, withID(a.projectDeletion)))
+	mux.Handle("GET /internal/v1/projects/{id}/builds", serviceAuth(platformToken, withID(a.history)))
+	mux.Handle("POST /internal/v1/projects/{id}/builds", serviceAuth(platformToken, withID(a.rebuild)))
 	mux.Handle("GET /internal/v1/projects/{id}/state", serviceAuth(platformToken, withID(a.projectState)))
 	mux.Handle("PUT /internal/v1/projects/{id}/config", serviceAuth(platformToken, withID(a.configureProject)))
 	mux.Handle("GET /internal/v1/watcher/projects", serviceAuth(watcherToken, a.listProjects))
@@ -183,10 +186,12 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 func writeResult(w http.ResponseWriter, status int, value any, err error) {
 	switch {
+	case err == nil && status == http.StatusNoContent:
+		w.WriteHeader(status)
 	case err == nil:
 		writeJSON(w, status, value)
 	case errors.Is(err, errConflict), errors.Is(err, errBuildConflict),
-		errors.Is(err, errDeliveryConflict), errors.Is(err, errDeletionConflict):
+		errors.Is(err, errDeliveryConflict), errors.Is(err, errDeletionConflict), errors.Is(err, errPurgeConflict):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, errNotFound), errors.Is(err, errBuildNotFound), errors.Is(err, errDeliveryNotFound):
 		writeError(w, http.StatusNotFound, err.Error())

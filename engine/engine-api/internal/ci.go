@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 
 	"github.com/lib/pq"
+	"github.com/ratcker/OpenPage-n/engine/internal/buildlog"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
@@ -20,6 +22,7 @@ var (
 )
 
 type claimedBuild struct {
+	Attempt int `json:"attempt"`
 	buildState
 	SourceEventID  string          `json:"source_event_id"`
 	ProjectID      string          `json:"project_id"`
@@ -46,20 +49,22 @@ func (m serviceMap[T]) Value() (driver.Value, error) {
 }
 
 type buildState struct {
-	ID                 string             `json:"id"`
-	Status             string             `json:"status"`
-	PipelineRuns       serviceMap[string] `json:"pipeline_runs"`
-	ImageDigests       serviceMap[string] `json:"image_digests"`
-	PipelineRunCleanup serviceMap[bool]   `json:"pipeline_run_cleanup"`
-	FailedService      *string            `json:"failed_service"`
+	Diagnostics        serviceMap[buildlog.Log] `json:"diagnostics,omitempty"`
+	ID                 string                   `json:"id"`
+	Status             string                   `json:"status"`
+	PipelineRuns       serviceMap[string]       `json:"pipeline_runs"`
+	ImageDigests       serviceMap[string]       `json:"image_digests"`
+	PipelineRunCleanup serviceMap[bool]         `json:"pipeline_run_cleanup"`
+	FailedService      *string                  `json:"failed_service"`
 }
 
 type buildPatch struct {
-	PipelineRuns       serviceMap[string] `json:"pipeline_runs"`
-	Status             *string            `json:"status"`
-	ImageDigests       serviceMap[string] `json:"image_digests"`
-	PipelineRunCleanup serviceMap[bool]   `json:"pipeline_run_cleanup"`
-	FailedService      *string            `json:"failed_service"`
+	Diagnostics        serviceMap[buildlog.Log] `json:"diagnostics,omitempty"`
+	PipelineRuns       serviceMap[string]       `json:"pipeline_runs"`
+	Status             *string                  `json:"status"`
+	ImageDigests       serviceMap[string]       `json:"image_digests"`
+	PipelineRunCleanup serviceMap[bool]         `json:"pipeline_run_cleanup"`
+	FailedService      *string                  `json:"failed_service"`
 }
 
 func (a api) buildHandler(query func(context.Context, *sql.DB) (claimedBuild, error)) http.HandlerFunc {
@@ -84,6 +89,13 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 		len(input.PipelineRunCleanup) == 0 && input.Status == nil && input.FailedService == nil {
 		writeError(w, http.StatusBadRequest, "pipeline_runs, image_digests, pipeline_run_cleanup, failed_service, or status is required")
 		return
+	}
+	for service, log := range input.Diagnostics {
+		raw, _ := json.Marshal(log)
+		if !log.Valid() || len(raw) > 4096 || (input.ImageDigests[service] == "" && (input.FailedService == nil || *input.FailedService != service)) {
+			writeError(w, http.StatusBadRequest, "invalid build diagnostics")
+			return
+		}
 	}
 	for _, name := range input.PipelineRuns {
 		if !validate.DNSName(name) {
@@ -115,13 +127,25 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 func claimBuild(ctx context.Context, db *sql.DB) (claimedBuild, error) {
+	// Expire only logs, in bounded batches during normal queue polling.
+	if _, err := db.ExecContext(ctx, `
+        UPDATE builds SET diagnostics = '{}' WHERE id IN (
+            SELECT id FROM builds
+            WHERE diagnostics <> '{}' AND status IN ('failed', 'succeeded')
+              AND updated_at < now() - interval '7 days'
+            LIMIT 100 FOR UPDATE SKIP LOCKED
+        )`); err != nil {
+		return claimedBuild{}, err
+	}
 	// Блокируем проект раньше сборки, как при наблюдении HEAD.
 	build, err := scanClaimedBuild(db.QueryRowContext(ctx, `
 		WITH candidate AS (
 		    SELECT b.id, p.repo_url, e.sha
 		    FROM builds b JOIN projects p ON p.id = b.project_id
 		    JOIN source_events e ON e.id = b.source_event_id AND e.project_id = p.id
-		    WHERE b.status = 'pending' AND p.enabled AND p.lifecycle = 'active'
+		    WHERE b.status = 'pending' AND b.ready_at <= statement_timestamp()
+		          AND (b.sequence = 1 OR b.config_revision = p.config_revision)
+		          AND p.enabled AND p.lifecycle = 'active'
 		          AND e.observed_revision = p.observed_revision AND e.sha = p.observed_sha
 		          AND NOT EXISTS (SELECT 1 FROM builds WHERE status = 'running')
 		    ORDER BY b.created_at, b.id
@@ -131,7 +155,7 @@ func claimBuild(ctx context.Context, db *sql.DB) (claimedBuild, error) {
 		FROM candidate c WHERE b.id = c.id AND b.status = 'pending'
 		RETURNING b.id, b.source_event_id, b.project_id, c.repo_url, c.sha,
 		          b.status, b.config_revision, b.config_snapshot,
-		          b.pipeline_runs, b.image_digests, b.pipeline_run_cleanup, b.failed_service`))
+		          b.pipeline_runs, b.image_digests, b.pipeline_run_cleanup, b.failed_service, b.attempt, b.diagnostics`))
 	var pgErr *pq.Error
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "builds_single_running" {
 		// Другой запрос успел занять единственное место running.
@@ -144,7 +168,7 @@ func findRunningBuild(ctx context.Context, db *sql.DB) (claimedBuild, error) {
 	return scanClaimedBuild(db.QueryRowContext(ctx, `
 		SELECT b.id, b.source_event_id, b.project_id, p.repo_url, e.sha,
 		       b.status, b.config_revision, b.config_snapshot,
-		       b.pipeline_runs, b.image_digests, b.pipeline_run_cleanup, b.failed_service
+		       b.pipeline_runs, b.image_digests, b.pipeline_run_cleanup, b.failed_service, b.attempt, b.diagnostics
 		FROM builds b
 		JOIN projects p ON p.id = b.project_id
 		JOIN source_events e ON e.id = b.source_event_id AND e.project_id = b.project_id
@@ -156,7 +180,7 @@ func scanClaimedBuild(row *sql.Row) (claimedBuild, error) {
 	err := row.Scan(
 		&build.ID, &build.SourceEventID, &build.ProjectID, &build.RepoURL, &build.SHA,
 		&build.Status, &build.ConfigRevision, &build.ConfigSnapshot,
-		&build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &build.FailedService)
+		&build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &build.FailedService, &build.Attempt, &build.Diagnostics)
 	return build, err
 }
 
@@ -168,7 +192,7 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 	}
 	defer tx.Rollback()
 
-	if input.Status != nil && *input.Status == "succeeded" {
+	if input.Status != nil {
 		// Порядок блокировок совпадает с наблюдением HEAD: сначала проект.
 		var projectID string
 		err := tx.QueryRowContext(ctx, `
@@ -184,9 +208,9 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 
 	var snapshot []byte
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, status, pipeline_runs, image_digests, pipeline_run_cleanup, config_snapshot, failed_service
+		SELECT id, status, pipeline_runs, image_digests, pipeline_run_cleanup, config_snapshot, failed_service, diagnostics
 		FROM builds WHERE id = $1 FOR UPDATE`, id).Scan(
-		&build.ID, &build.Status, &build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &snapshot, &build.FailedService)
+		&build.ID, &build.Status, &build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &snapshot, &build.FailedService, &build.Diagnostics)
 	if errors.Is(err, sql.ErrNoRows) {
 		return build, errBuildNotFound
 	}
@@ -205,12 +229,36 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 		return build, tx.Commit()
 	}
 
+	var kind *string
+	if build.FailedService != nil {
+		failure := build.Diagnostics[*build.FailedService].Kind()
+		kind = &failure
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE builds
 		SET status = $2, pipeline_runs = $3::jsonb, image_digests = $4::jsonb,
-		    pipeline_run_cleanup = $5::jsonb, failed_service = $6, updated_at = now()
-		WHERE id = $1`, id, build.Status, build.PipelineRuns, build.ImageDigests, build.PipelineRunCleanup, build.FailedService); err != nil {
+		    pipeline_run_cleanup = $5::jsonb, failed_service = $6, diagnostics=$7::jsonb, failure_kind=$8, updated_at = now()
+		WHERE id = $1`, id, build.Status, build.PipelineRuns, build.ImageDigests, build.PipelineRunCleanup, build.FailedService, build.Diagnostics, kind); err != nil {
 		return build, err
+	}
+	if build.Status == "failed" {
+		// A new ID gives the next attempt fresh resource names, tags and cleanup state.
+		_, err = tx.ExecContext(ctx, `
+            INSERT INTO builds (id, source_event_id, project_id, status, config_revision,
+                                config_snapshot, sequence, attempt, ready_at)
+            SELECT gen_random_uuid(), b.source_event_id, b.project_id, 'pending', b.config_revision,
+                   b.config_snapshot, b.sequence + 1, b.attempt + 1,
+                   statement_timestamp() + CASE b.attempt
+                       WHEN 1 THEN interval '30 seconds' ELSE interval '2 minutes' END
+            FROM builds b
+            JOIN projects p ON p.id = b.project_id
+            JOIN source_events e ON e.id = b.source_event_id AND e.project_id = p.id
+            WHERE b.id = $1 AND b.attempt < 3 AND b.failure_kind = 'transient'
+              AND p.enabled AND p.lifecycle = 'active' AND b.config_revision = p.config_revision
+              AND e.observed_revision = p.observed_revision AND e.sha = p.observed_sha`, id)
+		if err != nil {
+			return build, err
+		}
 	}
 	if build.Status == "succeeded" {
 		if _, err := tx.ExecContext(ctx, `
@@ -249,6 +297,19 @@ func (b *buildState) apply(input buildPatch, services map[string]serviceConfig) 
 
 	running := b.Status == "running"
 	changed := false
+	for service, log := range input.Diagnostics {
+		if old, ok := b.Diagnostics[service]; ok {
+			if !reflect.DeepEqual(old, log) {
+				return false, errBuildConflict
+			}
+			continue
+		}
+		if !running || b.PipelineRuns[service] == "" || b.PipelineRunCleanup[service] {
+			return false, errBuildConflict
+		}
+		b.Diagnostics[service] = log
+		changed = true
+	}
 	for service, name := range input.PipelineRuns {
 		if old, exists := b.PipelineRuns[service]; exists {
 			if old != name {

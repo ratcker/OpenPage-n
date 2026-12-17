@@ -44,8 +44,10 @@ func readProjectState(ctx context.Context, db *sql.DB, id string) (projectState,
 		FROM projects p
 		LEFT JOIN source_events e ON e.project_id = p.id
 		    AND e.observed_revision = p.observed_revision AND e.sha = p.observed_sha
-		LEFT JOIN builds b ON b.source_event_id = e.id AND b.project_id = p.id
-		    AND b.config_revision = p.config_revision
+		LEFT JOIN LATERAL (
+          SELECT status FROM builds WHERE source_event_id=e.id AND project_id=p.id
+             AND config_revision=p.config_revision ORDER BY sequence DESC LIMIT 1
+        ) b ON true
 		WHERE p.id = $1`, id).Scan(&state.ID, &state.Enabled, &state.SourceSHA,
 		&state.ObservedRevision, &state.ConfigRevision, &state.BuildStatus)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -68,23 +70,37 @@ func registerProject(ctx context.Context, db *sql.DB, id, repoURL string, enable
 	if err != nil {
 		return configuredProject{}, false, err
 	}
-	p, err := readConfiguredProject(db.QueryRowContext(ctx, `
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return configuredProject{}, false, err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO projects (id, repo_url, enabled, config, config_revision)
-		VALUES ($1, $2, $3, $4::jsonb, 1) ON CONFLICT (id) DO NOTHING
-		RETURNING `+configuredColumns, id, repoURL, enabled, string(data)))
-	if !errors.Is(err, sql.ErrNoRows) {
-		return p, err == nil, err
+		VALUES ($1, $2, $3, $4::jsonb, 1) ON CONFLICT (id) DO NOTHING`, id, repoURL, enabled, string(data))
+	if err != nil {
+		return configuredProject{}, false, err
+	}
+	created, err := result.RowsAffected()
+	if err != nil {
+		return configuredProject{}, false, err
 	}
 
-	// После конкурентной вставки новый SQL-запрос увидит зафиксированную строку.
-	p, err = readConfiguredProject(db.QueryRowContext(ctx, "SELECT "+configuredColumns+`
+	// INSERT мог ждать другую регистрацию или purge на уникальном ключе.
+	// Новый снимок видит их результат, а запрещённая вставка откатится.
+	p, err := readConfiguredProject(tx.QueryRowContext(ctx, "SELECT "+configuredColumns+`
 		FROM projects WHERE id = $1 AND lifecycle = 'active'
+		    AND NOT EXISTS (SELECT 1 FROM purged_project_ids WHERE id = $1)
 		    AND repo_url = $2 AND enabled = $3 AND config = $4::jsonb`,
 		id, repoURL, enabled, string(data)))
 	if errors.Is(err, sql.ErrNoRows) {
-		err = errConflict
+		return p, false, errConflict
 	}
-	return p, false, err
+	if err != nil {
+		return p, false, err
+	}
+	return p, created == 1, tx.Commit()
 }
 
 func readConfiguredProject(row *sql.Row) (configuredProject, error) {
@@ -134,6 +150,11 @@ func updateProjectConfig(ctx context.Context, db *sql.DB, id string, previousRev
 		UPDATE projects SET config = $2::jsonb, config_revision = config_revision + 1, updated_at = now()
 		WHERE id = $1 RETURNING `+configuredColumns, id, string(data)))
 	if err != nil {
+		return p, err
+	}
+	// Preserve the original observation snapshot, but never retry an obsolete configuration.
+	if _, err = tx.ExecContext(ctx, `UPDATE builds SET status='superseded',updated_at=now()
+    WHERE project_id=$1 AND status='pending' AND sequence>1 AND config_revision<>$2`, id, p.ConfigRevision); err != nil {
 		return p, err
 	}
 	return p, tx.Commit()

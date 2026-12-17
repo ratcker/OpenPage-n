@@ -29,6 +29,7 @@ func TestProjectDeletionAuth(t *testing.T) {
 	path := createPath + "/" + projectID
 	for _, token := range []string{"", watcherTestToken, ciTestToken, schedulerTestToken} {
 		expectStatus(t, request(h, "DELETE", path, token, ""), 401)
+		expectStatus(t, request(h, "POST", path+"/purge", token, ""), 401)
 		expectStatus(t, request(h, "GET", path+"/deletion", token, ""), 401)
 	}
 	for _, token := range []string{"", watcherTestToken, ciTestToken, platformTestToken} {
@@ -36,6 +37,7 @@ func TestProjectDeletionAuth(t *testing.T) {
 		expectStatus(t, request(h, "PATCH", deletionsPath+"/"+projectID, token, `{"step":"gitops"}`), 401)
 	}
 	expectStatus(t, request(h, "DELETE", createPath+"/invalid", platformTestToken, ""), 400)
+	expectStatus(t, request(h, "POST", createPath+"/invalid/purge", platformTestToken, ""), 400)
 	expectStatus(t, request(h, "GET", createPath+"/invalid/deletion", platformTestToken, ""), 400)
 	expectStatus(t, request(h, "PATCH", deletionsPath+"/invalid", schedulerTestToken, `{"step":"gitops"}`), 400)
 	for _, body := range []string{`null`, `{}`, `{"step":"unknown"}`, `{"step":"gitops","extra":true}`, `{"step":"gitops"} {}`} {

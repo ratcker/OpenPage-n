@@ -419,3 +419,31 @@
     font-size: 1rem;
   }
 }
+
+.build-history {
+  border-bottom: 0;
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+
+.build-history ol {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.build-history li {
+  border-top: 1px solid var(--rule);
+  padding-block: 12px;
+}
+
+.build-history small {
+  color: var(--muted-text);
+}
+
+.build-log {
+  padding: 10px 12px;
+  margin-top: 8px;
+  background: var(--field);
+  font: 12px/1.6 monospace;
+}

@@ -15,7 +15,7 @@ tags:
   - name: Доставки
     description: Очередь публикации манифестов в GitOps.
   - name: Удаление проектов
-    description: Запрос на удаление и подтверждение шагов очистки.
+    description: Запрос на удаление, подтверждение шагов очистки и окончательное удаление данных.
 paths:
   /internal/v1/projects:
     post:
@@ -106,7 +106,7 @@ paths:
       description: >
         Возвращает текущее состояние, в том числе active до запроса удаления и deleted
         после завершения очистки. Позволяет восстановить итог после потери HTTP-ответа.
-        На этом этапе Engine сохраняет запись проекта и связанные записи после очистки.
+        После purge возвращает deleted со всеми завершёнными шагами и датами null.
       security:
         - PlatformBearer: []
       parameters:
@@ -120,6 +120,44 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/purge:
+    post:
+      tags: [Удаление проектов]
+      operationId: purgeProject
+      summary: Окончательно удалить технический проект из базы Engine
+      description: >
+        Доступно только для отключённого проекта в состоянии deleted после подтверждения
+        Scheduler всех шагов очистки (gitops, argocd, namespace, ghcr). Все сборки и
+        доставки должны завершиться, очистка каждого PipelineRun должна быть подтверждена.
+        Атомарно удаляет проект, его конфигурацию, события, ревизии, сборки со всеми
+        попытками и диагностикой, а также доставки. Не запускает очистку инфраструктуры.
+        Engine сохраняет только UUID для защиты от повторной регистрации.
+        После операции запрос состояния проекта возвращает 404. Запрос состояния
+        удаления, повторный DELETE и подтверждения шагов по-прежнему возвращают
+        deleted со всеми завершёнными шагами и датами null.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '204':
+          description: Данные проекта удалены этим или предыдущим запросом.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '409':
+          description: Очистка не подтверждена, есть незавершённые сборки или доставки, включая review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/DatabaseError'
         '503':
@@ -631,7 +669,7 @@ paths:
         Подтвердите удаление ресурса или проверку его отсутствия. Шаги идут в порядке
         gitops, argocd, namespace, ghcr. Повтор завершённого шага возвращает текущее
         состояние без изменений и доступен после завершения очистки. Подтверждение
-        ghcr атомарно переводит проект в deleted. API хранит отметки Scheduler.
+        ghcr атомарно переводит проект в deleted. API хранит отметки Scheduler до purge.
       security:
         - SchedulerBearer: []
       parameters:

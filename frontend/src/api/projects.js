@@ -20,3 +20,16 @@ export function createProject(data) {
     body: JSON.stringify(data),
   });
 }
+
+export function getBuilds(id) {
+  return authorizedRequest(`${PROJECTS_URL}${id}/builds/`);
+}
+
+export function startBuild(id, history) {
+  const { observed_revision, config_revision, last_build_id } = history;
+  return authorizedRequest(`${PROJECTS_URL}${id}/builds/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ observed_revision, config_revision, last_build_id }),
+  });
+}
