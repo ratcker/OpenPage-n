@@ -44,7 +44,6 @@ async function readResponse(response) {
   return data;
 }
 
-// Базовый запрос к API
 export async function request(path, options = {}) {
   return readResponse(await fetchResponse(path, options));
 }
@@ -110,6 +109,11 @@ async function authorizedResponse(path, options = {}, isRetry = false) {
 // Защищённый запрос обновляет токен и повторяется только один раз.
 export async function authorizedRequest(path, options = {}) {
   return readResponse(await authorizedResponse(path, options));
+}
+
+export async function authorizedRequestWithHeaders(path, options = {}) {
+  const response = await authorizedResponse(path, options);
+  return { data: await readResponse(response), headers: response.headers };
 }
 
 // Изображение получает тот же Bearer-токен, но возвращается как Blob, а не JSON.

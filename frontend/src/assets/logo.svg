@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 47 38" fill="none">
-  <!-- Цвета -->
-  <defs>
-    <linearGradient id="logo-gradient" x1="23.5" y1="0" x2="23.5" y2="38" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#A878FF" />
-      <stop offset="1" stop-color="#6F3DE2" />
-    </linearGradient>
-  </defs>
-  <!-- Знак -->
-  <rect width="21" height="38" rx="8" fill="url(#logo-gradient)" />
-  <rect x="26" width="21" height="38" rx="8" fill="url(#logo-gradient)" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path fill="#d6ddd3" d="M8 16q0-8 8-8h8v9h-7v30h30V17h-7V8h8q8 0 8 8v32q0 8-8 8H16q-8 0-8-8Z"/><path fill="#9ab38f" d="M23 23h18v18H23Z"/></svg>

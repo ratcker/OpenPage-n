@@ -4,30 +4,32 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from .covers import read_cover_image, read_image
+from .covers import read_image
 from .models import Book, KnowledgeProfile, UserLibraryBook
 from .publication_rights import validate_publication_rights
 from .storage import get_knowledge_storage
 
 
-def _validate_cover(value):
-    try:
-        read_cover_image(value, value.content_type)
-    except ValueError as error:
-        raise serializers.ValidationError(str(error)) from error
-    return value
+def image_validator(subject):
+    def validate(value):
+        try:
+            read_image(value, getattr(value, "content_type", None), subject=subject)
+        except ValueError as error:
+            raise serializers.ValidationError(str(error)) from error
+        return value
+
+    return validate
 
 
-def _validate_avatar(value):
-    try:
-        read_image(
-            value,
-            getattr(value, "content_type", None),
-            subject="Аватар",
-        )
-    except ValueError as error:
-        raise serializers.ValidationError(str(error)) from error
-    return value
+def _image_url(context, key):
+    if not key:
+        return None
+    # Вложенные сериализаторы одной страницы используют общий клиент S3.
+    if context.get("knowledge_storage") is None:
+        context["knowledge_storage"] = get_knowledge_storage()
+    return context["knowledge_storage"].get_presigned_url(
+        key, settings.KNOWLEDGE_CONTENT_URL_TTL_SECONDS
+    )
 
 
 class OptionalMetadataSerializer(serializers.Serializer):
@@ -74,15 +76,7 @@ class BookSerializer(serializers.ModelSerializer):
     )
 
     def get_cover_url(self, book) -> str | None:
-        if not book.cover_key:
-            return None
-        storage = self.context.get("knowledge_storage")
-        if storage is None:
-            storage = get_knowledge_storage()
-        return storage.get_presigned_url(
-            book.cover_key,
-            settings.KNOWLEDGE_CONTENT_URL_TTL_SECONDS,
-        )
+        return _image_url(self.context, book.cover_key)
 
     def get_can_edit(self, book) -> bool:
         request = self.context.get("request")
@@ -130,7 +124,7 @@ class BookSerializer(serializers.ModelSerializer):
 
 
 class BookUploadSerializer(OptionalMetadataSerializer):
-    file = serializers.FileField()
+    file = serializers.FileField(source="content")
     title = serializers.CharField(max_length=255)
     author = serializers.CharField(max_length=255)
     description = serializers.CharField(required=False, allow_blank=True, default="")
@@ -152,7 +146,9 @@ class BookUploadSerializer(OptionalMetadataSerializer):
     )
     rights_confirmed_at = serializers.DateTimeField(read_only=True)
     rights_statement_version = serializers.CharField(read_only=True)
-    cover = serializers.FileField(required=False, validators=[_validate_cover])
+    cover = serializers.FileField(
+        required=False, validators=[image_validator("Обложка")]
+    )
 
     def validate(self, attrs):
         try:
@@ -174,7 +170,9 @@ class BookUpdateSerializer(OptionalMetadataSerializer):
     title = serializers.CharField(required=False, max_length=255)
     author = serializers.CharField(required=False, max_length=255)
     description = serializers.CharField(required=False, allow_blank=True)
-    cover = serializers.FileField(required=False, validators=[_validate_cover])
+    cover = serializers.FileField(
+        required=False, validators=[image_validator("Обложка")]
+    )
 
     immutable_fields = {
         "file",
@@ -290,15 +288,7 @@ class KnowledgeProfileSerializer(serializers.ModelSerializer):
     avatar_url = serializers.SerializerMethodField()
 
     def get_avatar_url(self, profile) -> str | None:
-        if not profile.avatar:
-            return None
-        storage = self.context.get("knowledge_storage")
-        if storage is None:
-            storage = get_knowledge_storage()
-        return storage.get_presigned_url(
-            profile.avatar,
-            settings.KNOWLEDGE_CONTENT_URL_TTL_SECONDS,
-        )
+        return _image_url(self.context, profile.avatar)
 
     class Meta:
         model = KnowledgeProfile
@@ -318,7 +308,9 @@ class KnowledgeProfileWriteSerializer(serializers.Serializer):
         max_length=2000,
         trim_whitespace=True,
     )
-    avatar = serializers.FileField(required=False, validators=[_validate_avatar])
+    avatar = serializers.FileField(
+        required=False, validators=[image_validator("Аватар")]
+    )
 
 
 class KnowledgeDetailResponseSerializer(serializers.Serializer):

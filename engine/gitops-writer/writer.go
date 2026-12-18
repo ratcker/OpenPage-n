@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
 )
 
@@ -74,8 +74,6 @@ func New(config Config) (*Writer, error) {
 	return &Writer{config: config}, nil
 }
 
-var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
 // Write заменяет манифесты проекта и публикует изменения в настроенную ветку.
 func (w *Writer) Write(ctx context.Context, projectID string, manifests []generator.Manifest) error {
 	projectID = strings.ToLower(projectID)
@@ -120,7 +118,7 @@ func (w *Writer) Write(ctx context.Context, projectID string, manifests []genera
 }
 
 func projectFiles(projectID string, manifests []generator.Manifest) (map[string]string, error) {
-	if !uuid.MatchString(projectID) {
+	if !validate.UUID(projectID) {
 		return nil, errors.New("invalid project UUID")
 	}
 	if len(manifests) == 0 {

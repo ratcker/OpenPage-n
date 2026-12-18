@@ -11,11 +11,11 @@ tags:
   - name: Наблюдения за исходниками
     description: Получение активных проектов и отправка наблюдений за веткой.
   - name: Сборки
-    description: Получение заданий и запись результатов CI.
+    description: История и повторный запуск сборок, получение заданий и запись результатов CI.
   - name: Доставки
     description: Очередь публикации манифестов в GitOps.
   - name: Удаление проектов
-    description: Запрос на удаление и подтверждение шагов очистки.
+    description: Запрос на удаление, подтверждение шагов очистки и окончательное удаление данных.
 paths:
   /internal/v1/projects:
     post:
@@ -106,7 +106,7 @@ paths:
       description: >
         Возвращает текущее состояние, в том числе active до запроса удаления и deleted
         после завершения очистки. Позволяет восстановить итог после потери HTTP-ответа.
-        На этом этапе Engine сохраняет запись проекта и связанные записи после очистки.
+        После purge возвращает deleted со всеми завершёнными шагами и датами null.
       security:
         - PlatformBearer: []
       parameters:
@@ -120,6 +120,44 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/purge:
+    post:
+      tags: [Удаление проектов]
+      operationId: purgeProject
+      summary: Окончательно удалить технический проект из базы Engine
+      description: >
+        Доступно только для отключённого проекта в состоянии deleted после подтверждения
+        Scheduler всех шагов очистки (gitops, argocd, namespace, ghcr). Все сборки и
+        доставки должны завершиться, очистка каждого PipelineRun должна быть подтверждена.
+        Атомарно удаляет проект, его конфигурацию, события, ревизии, сборки со всеми
+        попытками и диагностикой, а также доставки. Не запускает очистку инфраструктуры.
+        Engine сохраняет только UUID для защиты от повторной регистрации.
+        После операции запрос состояния проекта возвращает 404. Запрос состояния
+        удаления, повторный DELETE и подтверждения шагов по-прежнему возвращают
+        deleted со всеми завершёнными шагами и датами null.
+      security:
+        - PlatformBearer: []
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '204':
+          description: Данные проекта удалены этим или предыдущим запросом.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '409':
+          description: Очистка не подтверждена, есть незавершённые сборки или доставки, включая review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/DatabaseError'
         '503':
@@ -149,6 +187,83 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/builds:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      tags: [Сборки]
+      operationId: getProjectBuildHistory
+      summary: Получить историю сборок проекта
+      description: >
+        Возвращает до 12 сборок от новых к старым по ревизии исходников и номеру
+        сборки. Для повторного запуска используйте observed_revision, config_revision
+        и last_build_id из корня ответа. Снимки конфигурации и секреты не выдаются.
+      security:
+        - PlatformBearer: []
+      responses:
+        '200':
+          description: Текущее состояние проекта и последние сборки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBuildHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+          description: Проект не найден, удаляется или удалён.
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+    post:
+      tags: [Сборки]
+      operationId: rebuildProject
+      summary: Поставить в очередь сборку текущей ревизии проекта
+      description: >
+        Сначала получите историю сборок. Передайте ревизии и идентификатор последней
+        сборки для текущего наблюдения HEAD. Если сборок для него ещё нет, укажите
+        last_build_id равным null. Engine использует текущую конфигурацию и отменяет
+        ожидающие доставки для того же наблюдения. При конфликте обновите историю.
+      security:
+        - PlatformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectRebuild'
+            example:
+              observed_revision: 3
+              config_revision: 1
+              last_build_id: 932666bb-8777-45dc-908a-d891d74a7c7c
+      responses:
+        '202':
+          description: Сборка поставлена в очередь. Возвращается её UUID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    $ref: '#/components/schemas/UUID'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: >
+            Проект отсутствует, отключён или удаляется, нет конфигурации или наблюдения HEAD,
+            изменились ревизии или последняя сборка, текущая сборка в очереди или выполняется,
+            либо есть доставка в состоянии publishing или review.
         '500':
           $ref: '#/components/responses/DatabaseError'
         '503':
@@ -476,12 +591,21 @@ paths:
     get:
       tags: [Доставки]
       operationId: listDeliveries
-      summary: Получить ожидающие и начатую доставки
+      summary: Получить очередь доставок или список спорных публикаций
       description: >
         Возвращает publishing-доставку первой, даже если её HEAD устарел или проект
         отключён. Затем возвращает готовые pending-доставки активных проектов для
         текущей observed_revision в порядке next_attempt_at, created_at, id.
         Пустая очередь возвращается как []. Запрос не резервирует доставку.
+        В очередь не входят проекты с нерешённой доставкой в review.
+        С параметром status=review возвращаются только спорные доставки.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [review]
       security:
         - SchedulerBearer: []
       responses:
@@ -494,6 +618,8 @@ paths:
                 items:
                   $ref: '#/components/schemas/Delivery'
               example: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -512,7 +638,7 @@ paths:
         без начала попытки. Повтор текущей попытки с тем же UUID возвращает
         фактическое состояние без увеличения attempts. Запросы с устаревшим
         номером или другим UUID не могут изменить более новую попытку.
-        Для published, pending или superseded укажите номер и UUID начатой
+        Для published, pending, review или superseded укажите номер и UUID начатой
         попытки. Подтверждённый успех можно записать после смены HEAD.
         При pending требуется next_attempt_at, last_error можно опустить
         или передать null. Если HEAD устарел, результат pending сохраняется
@@ -521,6 +647,11 @@ paths:
         ответ 409 и остаётся publishing для выяснения результата.
         superseded допустим для устаревших pending и publishing, если публикация
         не произошла. Для ещё не начатой доставки используется attempt=0 без UUID.
+        Если устаревшая попытка в publishing могла записать манифесты, но подтвердить
+        результат нельзя, переведите её в review. Это приостановит дальнейшую публикацию
+        и очистку только для данного проекта. После проверки передайте published,
+        если публикация состоялась, или superseded, если её не было. Передавайте тот же
+        attempt и attempt_id. Повторно запускать спорную попытку нельзя.
         При восстановлении publishing сначала выясните результат операции в GitOps.
         Если is_current=false или project_enabled=false, можно сообщить результат
         уже начатой операции. Новую операцию для такой доставки запускать нельзя. published означает
@@ -587,7 +718,7 @@ paths:
       summary: Получить проекты, готовые к очистке
       description: >
         Возвращает проекты в deleting, у которых нет running-сборок и
-        publishing-доставок. Порядок выдачи определяется requested_at и UUID.
+        доставок в publishing или review. Порядок выдачи определяется requested_at и UUID.
         Чтение списка не резервирует работу.
       security:
         - SchedulerBearer: []
@@ -615,7 +746,7 @@ paths:
         Подтвердите удаление ресурса или проверку его отсутствия. Шаги идут в порядке
         gitops, argocd, namespace, ghcr. Повтор завершённого шага возвращает текущее
         состояние без изменений и доступен после завершения очистки. Подтверждение
-        ghcr атомарно переводит проект в deleted. API хранит отметки Scheduler.
+        ghcr атомарно переводит проект в deleted. API хранит отметки Scheduler до purge.
       security:
         - SchedulerBearer: []
       parameters:
@@ -861,6 +992,104 @@ components:
           type: [integer, 'null']
           minimum: 1
           maximum: 65535
+    LastBuildID:
+      description: UUID последней сборки текущего наблюдения HEAD или null, если её ещё нет.
+      anyOf:
+        - $ref: '#/components/schemas/UUID'
+        - type: 'null'
+    ProjectRebuild:
+      type: object
+      additionalProperties: false
+      required: [observed_revision, config_revision]
+      properties:
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+          minimum: 1
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+          minimum: 1
+        last_build_id:
+          $ref: '#/components/schemas/LastBuildID'
+    ProjectBuildHistory:
+      type: object
+      additionalProperties: false
+      required: [id, observed_revision, config_revision, sha, enabled, last_build_id, builds]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        sha:
+          $ref: '#/components/schemas/NullableSHA'
+        enabled:
+          type: boolean
+        last_build_id:
+          $ref: '#/components/schemas/LastBuildID'
+        builds:
+          type: array
+          maxItems: 12
+          items:
+            $ref: '#/components/schemas/BuildHistoryEntry'
+    BuildHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, status, sequence, attempt, config_revision, sha, observed_revision, created_at, ready_at, failed_service, failure_kind, diagnostics]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        status:
+          enum: [pending, running, succeeded, failed, superseded]
+        sequence:
+          type: integer
+          minimum: 1
+          description: Порядковый номер сборки в рамках одного наблюдения HEAD.
+        attempt:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: Номер попытки с учётом автоматических повторов. Ручной запуск начинает с 1.
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        sha:
+          $ref: '#/components/schemas/SHA'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        created_at:
+          type: string
+          format: date-time
+        ready_at:
+          type: string
+          format: date-time
+        failed_service:
+          enum: [frontend, backend, null]
+        failure_kind:
+          enum: [transient, permanent, unknown, null]
+        diagnostics:
+          type: object
+          description: Шаги по сервисам. Через семь дней после обновления сборки возвращается пустой объект.
+          propertyNames:
+            enum: [frontend, backend]
+          additionalProperties:
+            type: array
+            maxItems: 8
+            items:
+              type: object
+              required: [stage, reason]
+              properties:
+                stage:
+                  enum: [checkout, build, scan, publish, pipeline]
+                reason:
+                  type: string
+                exit_code:
+                  type: integer
+                  format: int64
+                events:
+                  type: array
+                  maxItems: 8
+                  items:
+                    type: string
     ClaimedBuild:
       type: object
       additionalProperties: false
@@ -973,7 +1202,7 @@ components:
           description: Сервис с сохранённой терминальной ошибкой либо null.
     DeliveryStatus:
       type: string
-      enum: [pending, publishing, published, superseded]
+      enum: [pending, publishing, published, superseded, review]
     Delivery:
       type: object
       additionalProperties: false

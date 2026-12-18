@@ -13,6 +13,7 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from core.schema import VALIDATION_ERROR_SCHEMA
 from core.throttles import BookUploadThrottle
 
 from .book_files import InvalidBookFile
@@ -45,15 +46,10 @@ from .storage_cleanup import delete_storage_backed_queryset
 
 KNOWLEDGE_TAG = "База знаний"
 BOOK_MAX_UPLOAD_MB = settings.KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES // (1024 * 1024)
-VALIDATION_ERROR_SCHEMA = {
-    "type": "object",
-    "additionalProperties": {
-        "oneOf": [
-            {"type": "string"},
-            {"type": "array", "items": {"type": "string"}},
-        ]
-    },
-}
+
+
+def detail_response(description):
+    return OpenApiResponse(KnowledgeDetailResponseSerializer, description=description)
 
 
 class Conflict(APIException):
@@ -61,8 +57,18 @@ class Conflict(APIException):
     default_code = "conflict"
 
 
-def _can_access_book(user, book):
-    return book.visibility == Book.Visibility.PUBLIC or book.uploaded_by_id == user.id
+class PublicGetOrAuthenticated(IsAuthenticated):
+    def has_permission(self, request, view):
+        return request.method == "GET" or super().has_permission(request, view)
+
+
+def _book_for_reader(
+    user, book_uuid, *, queryset=Book, message="Эта приватная книга вам недоступна."
+):
+    book = get_object_or_404(queryset, id=book_uuid)
+    if book.visibility != Book.Visibility.PUBLIC and book.uploaded_by_id != user.id:
+        raise PermissionDenied(message)
+    return book
 
 
 def _get_or_add_library_book(user, book):
@@ -82,16 +88,11 @@ def _with_library_membership(queryset, user):
 
 
 class BookListView(GenericAPIView):
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (PublicGetOrAuthenticated,)
     parser_classes = (MultiPartParser,)
     pagination_class = KnowledgePagination
     serializer_class = BookSerializer
     throttle_classes = (BookUploadThrottle,)
-
-    def get_permissions(self):
-        if self.request.method == "GET":
-            return (AllowAny(),)
-        return super().get_permissions()
 
     @extend_schema(
         operation_id="knowledge_books_list",
@@ -107,8 +108,7 @@ class BookListView(GenericAPIView):
             request.user,
         ).order_by("-created_at", "-id")
         page = self.paginate_queryset(books)
-        serializer = BookSerializer(page, many=True, context={"request": request})
-        return self.get_paginated_response(serializer.data)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
     @extend_schema(
         operation_id="knowledge_books_upload",
@@ -153,10 +153,7 @@ class BookListView(GenericAPIView):
                 response=VALIDATION_ERROR_SCHEMA,
                 description="Файл или поля multipart-запроса не прошли проверку.",
             ),
-            401: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Access-токен отсутствует или недействителен.",
-            ),
+            401: detail_response("Access-токен отсутствует или недействителен."),
             403: OpenApiResponse(
                 response=KnowledgeDetailResponseSerializer,
                 description="У пользователя нет KnowledgeProfile.",
@@ -168,14 +165,8 @@ class BookListView(GenericAPIView):
                     )
                 ],
             ),
-            415: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Запрос передан не как multipart/form-data.",
-            ),
-            429: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Превышен лимит загрузки книг.",
-            ),
+            415: detail_response("Запрос передан не как multipart/form-data."),
+            429: detail_response("Превышен лимит загрузки книг."),
         },
     )
     def post(self, request):
@@ -184,42 +175,22 @@ class BookListView(GenericAPIView):
 
         serializer = BookUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
         try:
-            book = create_book(
-                user=request.user,
-                content=data["file"],
-                title=data["title"],
-                author=data["author"],
-                description=data["description"],
-                format=data["format"],
-                visibility=data["visibility"],
-                language=data.get("language", ""),
-                year=data.get("year"),
-                publisher=data.get("publisher", ""),
-                cover=data.get("cover"),
-                publication_basis=data.get("publication_basis"),
-                rights_confirmation=data.get("rights_confirmation", False),
-            )
+            book = create_book(user=request.user, **serializer.validated_data)
         except InvalidBookFile as error:
             raise ValidationError({"file": str(error)}) from error
         except Exception as error:
             raise APIException("Не удалось сохранить книгу.") from error
         return Response(
-            BookSerializer(book, context={"request": request}).data,
+            self.get_serializer(book).data,
             status=status.HTTP_201_CREATED,
         )
 
 
 class BookDetailView(GenericAPIView):
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (PublicGetOrAuthenticated,)
     parser_classes = (MultiPartParser,)
     serializer_class = BookSerializer
-
-    def get_permissions(self):
-        if self.request.method == "GET":
-            return (AllowAny(),)
-        return super().get_permissions()
 
     @extend_schema(
         operation_id="knowledge_books_retrieve",
@@ -232,24 +203,17 @@ class BookDetailView(GenericAPIView):
         auth=[],
         responses={
             200: BookSerializer,
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Чужая приватная книга.",
-            ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
+            403: detail_response("Чужая приватная книга."),
+            404: detail_response("Книга не найдена."),
         },
     )
     def get(self, request, book_uuid):
-        book = get_object_or_404(
-            _with_library_membership(Book.objects.all(), request.user),
-            id=book_uuid,
+        book = _book_for_reader(
+            request.user,
+            book_uuid,
+            queryset=_with_library_membership(Book.objects.all(), request.user),
         )
-        if not _can_access_book(request.user, book):
-            raise PermissionDenied("Эта приватная книга вам недоступна.")
-        return Response(BookSerializer(book, context={"request": request}).data)
+        return Response(self.get_serializer(book).data)
 
     @extend_schema(
         operation_id="knowledge_books_metadata_update",
@@ -266,15 +230,11 @@ class BookDetailView(GenericAPIView):
                 response=VALIDATION_ERROR_SCHEMA,
                 description="Metadata или обложка не прошли валидацию.",
             ),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Изменять книгу может только загрузивший её пользователь.",
+            401: KnowledgeDetailResponseSerializer,
+            403: detail_response(
+                "Изменять книгу может только загрузивший её пользователь."
             ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
+            404: detail_response("Книга не найдена."),
         },
     )
     def patch(self, request, book_uuid):
@@ -310,15 +270,11 @@ class BookDetailView(GenericAPIView):
         tags=[KNOWLEDGE_TAG],
         responses={
             204: OpenApiResponse(description="Книга удалена."),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Удалять книгу может только загрузивший её пользователь.",
+            401: KnowledgeDetailResponseSerializer,
+            403: detail_response(
+                "Удалять книгу может только загрузивший её пользователь."
             ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
+            404: detail_response("Книга не найдена."),
         },
     )
     def delete(self, request, book_uuid):
@@ -350,11 +306,8 @@ class EpubPreviewView(GenericAPIView):
                 response=VALIDATION_ERROR_SCHEMA,
                 description="Файл не является корректным EPUB.",
             ),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="У пользователя нет KnowledgeProfile.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            403: detail_response("У пользователя нет KnowledgeProfile."),
         },
     )
     def post(self, request):
@@ -400,24 +353,13 @@ class BookContentView(GenericAPIView):
         auth=[],
         responses={
             200: BookContentSerializer,
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Чужая приватная книга.",
-            ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
-            500: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Не удалось подготовить временный URL.",
-            ),
+            403: detail_response("Чужая приватная книга."),
+            404: detail_response("Книга не найдена."),
+            500: detail_response("Не удалось подготовить временный URL."),
         },
     )
     def get(self, request, book_uuid):
-        book = get_object_or_404(Book, id=book_uuid)
-        if not _can_access_book(request.user, book):
-            raise PermissionDenied("Эта приватная книга вам недоступна.")
+        book = _book_for_reader(request.user, book_uuid)
 
         expires_in = settings.KNOWLEDGE_CONTENT_URL_TTL_SECONDS
         try:
@@ -449,21 +391,13 @@ class BookProgressView(GenericAPIView):
         tags=[KNOWLEDGE_TAG],
         responses={
             200: BookProgressSerializer,
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Чужая приватная книга.",
-            ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            403: detail_response("Чужая приватная книга."),
+            404: detail_response("Книга не найдена."),
         },
     )
     def get(self, request, book_uuid):
-        book = get_object_or_404(Book, id=book_uuid)
-        if not _can_access_book(request.user, book):
-            raise PermissionDenied("Эта приватная книга вам недоступна.")
+        book = _book_for_reader(request.user, book_uuid)
 
         entry = UserLibraryBook.objects.filter(user=request.user, book=book).first()
         if entry is None:
@@ -492,7 +426,7 @@ class LibraryListView(GenericAPIView):
         tags=[KNOWLEDGE_TAG],
         responses={
             200: UserLibraryBookSerializer(many=True),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
+            401: KnowledgeDetailResponseSerializer,
         },
     )
     def get(self, request):
@@ -539,26 +473,20 @@ class LibraryBookView(GenericAPIView):
                 response=UserLibraryBookSerializer,
                 description="Книга добавлена в библиотеку.",
             ),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Чужую приватную книгу добавить нельзя.",
-            ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            403: detail_response("Чужую приватную книгу добавить нельзя."),
+            404: detail_response("Книга не найдена."),
         },
     )
     def post(self, request, book_uuid):
-        book = get_object_or_404(Book, id=book_uuid)
-        if not _can_access_book(request.user, book):
-            raise PermissionDenied("Эту приватную книгу нельзя добавить.")
+        book = _book_for_reader(
+            request.user, book_uuid, message="Эту приватную книгу нельзя добавить."
+        )
 
         entry, created = _get_or_add_library_book(request.user, book)
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(
-            UserLibraryBookSerializer(entry, context={"request": request}).data,
+            self.get_serializer(entry).data,
             status=response_status,
         )
 
@@ -574,10 +502,9 @@ class LibraryBookView(GenericAPIView):
         request=None,
         responses={
             204: OpenApiResponse(description="Книга убрана из библиотеки."),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга отсутствует в библиотеке текущего пользователя.",
+            401: KnowledgeDetailResponseSerializer,
+            404: detail_response(
+                "Книга отсутствует в библиотеке текущего пользователя."
             ),
         },
     )
@@ -612,24 +539,13 @@ class LibraryProgressView(GenericAPIView):
                 response=VALIDATION_ERROR_SCHEMA,
                 description="Progress не прошёл валидацию.",
             ),
-            401: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Access-токен отсутствует или недействителен.",
-            ),
-            403: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Чужая приватная книга.",
-            ),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Книга не найдена.",
-            ),
+            401: detail_response("Access-токен отсутствует или недействителен."),
+            403: detail_response("Чужая приватная книга."),
+            404: detail_response("Книга не найдена."),
         },
     )
     def patch(self, request, book_uuid):
-        book = get_object_or_404(Book, id=book_uuid)
-        if not _can_access_book(request.user, book):
-            raise PermissionDenied("Эта приватная книга вам недоступна.")
+        book = _book_for_reader(request.user, book_uuid)
 
         serializer = ReadingProgressSerializer(
             data=request.data,
@@ -654,6 +570,13 @@ class LibraryProgressView(GenericAPIView):
         )
 
 
+def _profile_response(profile, storage=None, response_status=status.HTTP_200_OK):
+    serializer = KnowledgeProfileSerializer(
+        profile, context={"knowledge_storage": storage}
+    )
+    return Response(serializer.data, status=response_status)
+
+
 class KnowledgeProfileView(GenericAPIView):
     permission_classes = (IsAuthenticated,)
     parser_classes = (MultiPartParser,)
@@ -666,22 +589,13 @@ class KnowledgeProfileView(GenericAPIView):
         tags=[KNOWLEDGE_TAG],
         responses={
             200: KnowledgeProfileSerializer,
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="KnowledgeProfile отсутствует.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            404: detail_response("KnowledgeProfile отсутствует."),
         },
     )
     def get(self, request):
         profile = get_object_or_404(KnowledgeProfile, user=request.user)
-        storage = get_knowledge_storage()
-        return Response(
-            KnowledgeProfileSerializer(
-                profile,
-                context={"knowledge_storage": storage},
-            ).data
-        )
+        return _profile_response(profile)
 
     @extend_schema(
         operation_id="knowledge_profile_create",
@@ -698,11 +612,8 @@ class KnowledgeProfileView(GenericAPIView):
                 response=VALIDATION_ERROR_SCHEMA,
                 description="Поля профиля или avatar не прошли валидацию.",
             ),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            409: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="KnowledgeProfile уже существует.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            409: detail_response("KnowledgeProfile уже существует."),
         },
     )
     def post(self, request):
@@ -725,13 +636,7 @@ class KnowledgeProfileView(GenericAPIView):
         except Exception as error:
             raise APIException("Не удалось создать профиль автора.") from error
 
-        return Response(
-            KnowledgeProfileSerializer(
-                profile,
-                context={"knowledge_storage": storage},
-            ).data,
-            status=status.HTTP_201_CREATED,
-        )
+        return _profile_response(profile, storage, status.HTTP_201_CREATED)
 
     @extend_schema(
         operation_id="knowledge_profile_update",
@@ -748,11 +653,8 @@ class KnowledgeProfileView(GenericAPIView):
                 response=VALIDATION_ERROR_SCHEMA,
                 description="Поля профиля или avatar не прошли валидацию.",
             ),
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="KnowledgeProfile отсутствует.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            404: detail_response("KnowledgeProfile отсутствует."),
         },
     )
     def patch(self, request):
@@ -772,12 +674,7 @@ class KnowledgeProfileView(GenericAPIView):
         except Exception as error:
             raise APIException("Не удалось обновить профиль автора.") from error
 
-        return Response(
-            KnowledgeProfileSerializer(
-                profile,
-                context={"knowledge_storage": storage},
-            ).data
-        )
+        return _profile_response(profile, storage)
 
 
 class KnowledgeProfileAvatarView(GenericAPIView):
@@ -795,27 +692,18 @@ class KnowledgeProfileAvatarView(GenericAPIView):
         request=None,
         responses={
             200: KnowledgeProfileSerializer,
-            401: OpenApiResponse(response=KnowledgeDetailResponseSerializer),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="KnowledgeProfile отсутствует.",
-            ),
+            401: KnowledgeDetailResponseSerializer,
+            404: detail_response("KnowledgeProfile отсутствует."),
         },
     )
     def delete(self, request):
         profile = get_object_or_404(KnowledgeProfile, user=request.user)
-        storage = get_knowledge_storage()
         try:
             profile = delete_knowledge_profile_avatar(profile=profile)
         except Exception as error:
             raise APIException("Не удалось удалить avatar профиля.") from error
 
-        return Response(
-            KnowledgeProfileSerializer(
-                profile,
-                context={"knowledge_storage": storage},
-            ).data
-        )
+        return _profile_response(profile)
 
 
 class PublicAuthorView(GenericAPIView):
@@ -830,21 +718,12 @@ class PublicAuthorView(GenericAPIView):
         auth=[],
         responses={
             200: KnowledgeProfileSerializer,
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Профиль автора не найден.",
-            ),
+            404: detail_response("Профиль автора не найден."),
         },
     )
     def get(self, request, profile_uuid):
         profile = get_object_or_404(KnowledgeProfile, public_id=profile_uuid)
-        storage = get_knowledge_storage()
-        return Response(
-            KnowledgeProfileSerializer(
-                profile,
-                context={"knowledge_storage": storage},
-            ).data
-        )
+        return _profile_response(profile)
 
 
 class PublicAuthorBooksView(GenericAPIView):
@@ -860,10 +739,7 @@ class PublicAuthorBooksView(GenericAPIView):
         auth=[],
         responses={
             200: BookSerializer(many=True),
-            404: OpenApiResponse(
-                response=KnowledgeDetailResponseSerializer,
-                description="Профиль автора не найден.",
-            ),
+            404: detail_response("Профиль автора не найден."),
         },
     )
     def get(self, request, profile_uuid):
@@ -876,5 +752,4 @@ class PublicAuthorBooksView(GenericAPIView):
             request.user,
         ).order_by("-created_at", "-id")
         page = self.paginate_queryset(books)
-        serializer = BookSerializer(page, many=True, context={"request": request})
-        return self.get_paginated_response(serializer.data)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)

@@ -5,7 +5,10 @@ __pycache__/
 *.py[cod]
 *.log
 db.sqlite3
-staticfiles/
+db.sqlite3-*
 media/
 .pytest_cache/
 .ruff_cache/
+staticfiles/
+.env
+.env.*

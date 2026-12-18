@@ -1,18 +1,18 @@
 package engineapi
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 var (
-	lowerDNSName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
-	ipv4Pattern  = regexp.MustCompile(`^[0-9]+(\.[0-9]+){3}$`)
-	envName      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	ipv4Pattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+){3}$`)
+	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 type projectConfig struct {
@@ -35,8 +35,7 @@ func normalizeConfig(c *projectConfig) error {
 	if c == nil {
 		return errors.New("config is required")
 	}
-	if len(c.Hostname) > 253 || !strings.Contains(c.Hostname, ".") ||
-		!asciiDNSName(c.Hostname) || ipv4Pattern.MatchString(c.Hostname) {
+	if !validate.Hostname(c.Hostname) || ipv4Pattern.MatchString(c.Hostname) {
 		return errors.New("config.hostname must be an ASCII DNS hostname")
 	}
 	c.Hostname = strings.ToLower(c.Hostname)
@@ -44,29 +43,8 @@ func normalizeConfig(c *projectConfig) error {
 		return errors.New("config.services must contain frontend or backend")
 	}
 	for name, service := range c.Services {
-		var defaultPort int
-		switch name {
-		case "frontend":
-			defaultPort = 80
-		case "backend":
-			defaultPort = 8000
-		default:
-			return errors.New("config.services must contain only frontend and backend")
-		}
-		if !repositoryPath(service.Dockerfile) || path.Clean(service.Dockerfile) == "." {
-			return errors.New("dockerfile must be a relative file path inside the repository")
-		}
-		service.Dockerfile = path.Clean(service.Dockerfile)
-		if service.Context == "" {
-			service.Context = path.Dir(service.Dockerfile)
-		} else if !repositoryPath(service.Context) {
-			return errors.New("context must be a relative directory path inside the repository")
-		}
-		service.Context = path.Clean(service.Context)
-		if service.Port == nil {
-			service.Port = &defaultPort
-		} else if *service.Port < 1 || *service.Port > 65535 {
-			return errors.New("service port must be between 1 and 65535")
+		if err := service.normalize(name); err != nil {
+			return err
 		}
 		c.Services[name] = service
 	}
@@ -79,7 +57,7 @@ func normalizeConfig(c *projectConfig) error {
 		}
 	}
 	for name, value := range c.Secrets {
-		if !envName.MatchString(name) || value == nil || !sealedValue(*value) {
+		if !envName.MatchString(name) || value == nil || strings.ContainsAny(*value, "\r\n") || !validate.SealedValue(*value) {
 			return errors.New("config.secrets must contain named Sealed Secrets ciphertexts")
 		}
 	}
@@ -92,13 +70,33 @@ func normalizeConfig(c *projectConfig) error {
 	return nil
 }
 
-func asciiDNSName(name string) bool {
-	for _, c := range name {
-		if c > 127 {
-			return false
-		}
+func (s *serviceConfig) normalize(name string) error {
+	var defaultPort int
+	switch name {
+	case "frontend":
+		defaultPort = 80
+	case "backend":
+		defaultPort = 8000
+	default:
+		return errors.New("config.services must contain only frontend and backend")
 	}
-	return lowerDNSName.MatchString(strings.ToLower(name))
+	dockerfile := path.Clean(s.Dockerfile)
+	if !repositoryPath(s.Dockerfile) || dockerfile == "." {
+		return errors.New("dockerfile must be a relative file path inside the repository")
+	}
+	s.Dockerfile = dockerfile
+	if s.Context == "" {
+		s.Context = path.Dir(s.Dockerfile)
+	} else if !repositoryPath(s.Context) {
+		return errors.New("context must be a relative directory path inside the repository")
+	}
+	s.Context = path.Clean(s.Context)
+	if s.Port == nil {
+		s.Port = &defaultPort
+	} else if *s.Port < 1 || *s.Port > 65535 {
+		return errors.New("service port must be between 1 and 65535")
+	}
+	return nil
 }
 
 func repositoryPath(value string) bool {
@@ -110,23 +108,5 @@ func repositoryPath(value string) bool {
 			return false
 		}
 	}
-	for _, component := range strings.Split(value, "/") {
-		if component == ".." {
-			return false
-		}
-	}
-	return true
-}
-
-func sealedValue(value string) bool {
-	if strings.ContainsAny(value, "\r\n") {
-		return false
-	}
-	data, err := base64.StdEncoding.Strict().DecodeString(value)
-	if err != nil || len(data) < 2 {
-		return false
-	}
-	// Проверяем структуру конверта Sealed Secrets без расшифровки.
-	keySize := int(binary.BigEndian.Uint16(data))
-	return keySize >= 128 && len(data) >= 2+keySize+16
+	return !slices.Contains(strings.Split(value, "/"), "..")
 }

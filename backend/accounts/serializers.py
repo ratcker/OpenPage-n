@@ -4,9 +4,9 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from .models import User
+from .registration import EMAIL_IN_USE
 
 
-# Данные пользователя
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
@@ -37,7 +37,6 @@ class InvalidTokenErrorSerializer(DetailResponseSerializer):
     )
 
 
-# Регистрация
 class RegisterSerializer(serializers.Serializer):
     email = serializers.EmailField()
     name = serializers.CharField(max_length=100)
@@ -50,9 +49,7 @@ class RegisterSerializer(serializers.Serializer):
     def validate_email(self, email):
         email = User.objects.normalize_email(email)
         if User.objects.filter(email__iexact=email).exists():
-            raise serializers.ValidationError(
-                "Пользователь с таким email уже существует."
-            )
+            raise serializers.ValidationError(EMAIL_IN_USE)
         return email
 
     def validate(self, attrs):
@@ -75,7 +72,6 @@ class RegistrationAcceptedSerializer(serializers.Serializer):
     email = serializers.EmailField(read_only=True)
 
 
-# Подтверждение почты
 class VerifyEmailSerializer(serializers.Serializer):
     email = serializers.EmailField()
     code = serializers.RegexField(r"^\d{6}$")
@@ -84,7 +80,6 @@ class VerifyEmailSerializer(serializers.Serializer):
         return User.objects.normalize_email(email)
 
 
-# Вход в аккаунт
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True, trim_whitespace=False)

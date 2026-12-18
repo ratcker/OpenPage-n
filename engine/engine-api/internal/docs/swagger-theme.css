@@ -1,20 +1,19 @@
 :root {
   color-scheme: light;
-  --op-bg: #fff9fc;
-  --op-surface: #ffffff;
-  --op-border: #eadce6;
-  --op-text: #382f3f;
-  --op-muted: #756978;
-  --op-purple: #7542da;
-  --op-purple-dark: #6333bd;
-  --op-pink: #9c4f83;
-  --op-focus: #e187b2;
+  --op-bg: #f0f5ee;
+  --op-surface: #fbfdf8;
+  --op-border: #c0d0bd;
+  --op-text: #2a4135;
+  --op-accent: #436e5c;
+  --op-accent-hover: #315343;
+  --op-badge: #385942;
+  --op-focus: #4c7462;
 }
 
 body {
   background: var(--op-bg) !important;
   color: var(--op-text);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 .openpage-docs-header {
@@ -24,12 +23,12 @@ body {
   gap: 12px;
   padding: 12px clamp(18px, 4vw, 48px);
   border-bottom: 1px solid var(--op-border);
-  background: rgb(255 255 255 / 94%);
+  background: #303236;
 }
 
 .openpage-docs-header img {
   width: 28px;
-  height: 24px;
+  height: 28px;
 }
 
 .openpage-docs-header div {
@@ -38,12 +37,12 @@ body {
 }
 
 .openpage-docs-header strong {
-  color: var(--op-text);
+  color: #e4e6e5;
   font-size: 15px;
 }
 
 .openpage-docs-header span {
-  color: var(--op-muted);
+  color: #b6bbb9;
   font-size: 12px;
 }
 
@@ -86,16 +85,16 @@ body {
 }
 
 .swagger-ui .info .title small pre {
-  background: #f4e8f0;
-  color: var(--op-pink);
+  background: #e5eee2;
+  color: var(--op-badge);
 }
 
 .swagger-ui .scheme-container {
   margin-block: 0 30px;
   border: 1px solid var(--op-border);
-  border-radius: 12px;
+  border-radius: 7px;
   background: var(--op-surface);
-  box-shadow: 0 8px 28px rgb(65 34 67 / 7%);
+  box-shadow: none;
 }
 
 .swagger-ui .opblock-tag {
@@ -103,7 +102,7 @@ body {
 }
 
 .swagger-ui .opblock {
-  border-radius: 10px;
+  border-radius: 7px;
   box-shadow: none;
   overflow: hidden;
 }
@@ -123,7 +122,7 @@ body {
 
 .swagger-ui section.models {
   border-color: var(--op-border);
-  border-radius: 10px;
+  border-radius: 7px;
 }
 
 .swagger-ui input[type="text"],
@@ -131,7 +130,7 @@ body {
 .swagger-ui input[type="email"],
 .swagger-ui textarea,
 .swagger-ui select {
-  border-color: #cfbdca;
+  border-color: #77907d;
   border-radius: 7px;
   color: var(--op-text);
   background: var(--op-surface);
@@ -141,23 +140,27 @@ body {
   border-radius: 8px;
 }
 
+.swagger-ui .btn.authorize svg {
+  fill: var(--op-accent);
+}
+
 .swagger-ui .btn.authorize {
-  border-color: var(--op-purple);
-  color: var(--op-purple);
+  border-color: var(--op-accent);
+  color: var(--op-accent);
 }
 
 .swagger-ui .btn.execute {
-  border-color: var(--op-purple);
-  background: var(--op-purple);
+  border-color: var(--op-accent);
+  background: var(--op-accent);
 }
 
 .swagger-ui .btn.execute:hover {
-  background: var(--op-purple-dark);
+  background: var(--op-accent-hover);
 }
 
 .swagger-ui a,
 .swagger-ui .model-toggle::after {
-  color: var(--op-purple);
+  color: var(--op-accent);
 }
 
 .swagger-ui button:focus-visible,

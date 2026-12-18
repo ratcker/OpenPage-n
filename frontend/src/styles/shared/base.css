@@ -21,6 +21,25 @@ button {
   font: inherit;
 }
 
+h1, h2 {
+  font-family: var(--display);
+  font-weight: 650;
+}
+
+.hub-intro h1, .projects-heading h1, .knowledge-header h1, .library-page-heading h1 {
+  font-size: clamp(35px, 5vw, 66px);
+  letter-spacing: -.054em;
+  line-height: 1.01;
+}
+
+input, textarea, select {
+  font-family: inherit;
+}
+
+:where(button, input, select, textarea) {
+  accent-color: var(--accent);
+}
+
 a {
   color: inherit;
   text-decoration: none;

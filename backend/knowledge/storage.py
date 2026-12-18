@@ -1,3 +1,4 @@
+from contextlib import contextmanager, suppress
 from pathlib import PurePosixPath
 from time import time
 from urllib.parse import urlencode
@@ -31,7 +32,7 @@ def _image_extension(media_type, subject):
 
 
 def book_storage_key(book_id, book_format):
-    """Строит canonical storage key без пользовательского имени файла."""
+    """Ключ файла книги не зависит от исходного имени."""
     try:
         normalized_id = UUID(str(book_id))
     except (TypeError, ValueError, AttributeError) as error:
@@ -57,7 +58,7 @@ def book_cover_storage_key(book_id, media_type, cover_id=None):
 
 
 def profile_avatar_storage_key(profile_id, media_type, avatar_id=None):
-    """Строит новый ключ avatar без пользовательского имени файла."""
+    """Новый аватар получает собственный ключ, чтобы можно было откатить замену."""
     try:
         normalized_profile_id = UUID(str(profile_id))
         normalized_avatar_id = UUID(str(avatar_id)) if avatar_id else uuid4()
@@ -197,9 +198,7 @@ class S3KnowledgeStorage:
         }
         if content_type:
             request["ContentType"] = content_type
-        self._client.put_object(
-            **request,
-        )
+        self._client.put_object(**request)
         return key
 
     def open(self, key, mode="rb"):
@@ -242,3 +241,27 @@ def get_knowledge_storage():
     if settings.S3_ENDPOINT_URL:
         return S3KnowledgeStorage()
     return LocalKnowledgeStorage()
+
+
+@contextmanager
+def storage_uploads(storage=None):
+    """Удалить новые файлы, если загрузка или фиксация в БД не удалась."""
+    if storage is None:
+        storage = get_knowledge_storage()
+
+    attempted = []
+
+    def upload(key, content, **options):
+        # Даже неуспешная запись может оставить частичный файл.
+        attempted.append(key)
+        storage.save(key, content, **options)
+        if not storage.exists(key):
+            raise OSError("Storage did not persist the file.")
+
+    try:
+        yield upload
+    except Exception:
+        for key in reversed(attempted):
+            with suppress(Exception):
+                storage.delete(key)
+        raise

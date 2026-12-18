@@ -48,6 +48,10 @@ type projectResponse struct {
 	ObservedRevision int64   `json:"observed_revision"`
 }
 
+func testHandler(db *sql.DB) http.Handler {
+	return engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+}
+
 func request(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if token != "" {
@@ -81,7 +85,7 @@ func postObservation(h http.Handler, id, previous string, revision int64, sha st
 
 func TestAuthAndValidation(t *testing.T) {
 	// Эти запросы должны завершиться до обращения к БД.
-	h := engineapi.NewHandler(nil, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	h := testHandler(nil)
 	for _, tc := range []struct {
 		name, method, path, token, body string
 		status                          int
@@ -90,6 +94,8 @@ func TestAuthAndValidation(t *testing.T) {
 		{"wrong token", "GET", listPath, "wrong", "", 401},
 		{"wrong role", "POST", createPath, watcherTestToken, "", 401},
 		{"wrong state role", "GET", createPath + "/" + projectID + "/state", watcherTestToken, "", 401},
+		{"auth before id", "PATCH", buildsPath + "/bad", watcherTestToken, "", 401},
+		{"invalid build id", "PATCH", buildsPath + "/bad", ciTestToken, `{"status":"failed"}`, 400},
 		{"invalid state id", "GET", createPath + "/bad/state", platformTestToken, "", 400},
 		{"wrong observation role", "POST", listPath + "/" + projectID + "/observations", platformTestToken, "", 401},
 		{"invalid id", "POST", createPath, platformTestToken, `{"id":"bad","repo_url":"https://github.com/example/repo"}`, 400},
@@ -106,7 +112,7 @@ func TestAuthAndValidation(t *testing.T) {
 
 func TestProjectState(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	h := testHandler(db)
 	path := createPath + "/" + projectID + "/state"
 	expectStatus(t, request(h, "GET", path, platformTestToken, ""), 404)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
@@ -148,7 +154,7 @@ func TestProjectState(t *testing.T) {
 
 func TestProjectRegistration(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	repeat := request(h, "POST", createPath, platformTestToken, fmt.Sprintf(`{"id":%q,"repo_url":%q,"config":%s}`, projectID, repoURL, basicConfig))
 	expectStatus(t, repeat, 200)
@@ -172,7 +178,7 @@ func TestProjectRegistration(t *testing.T) {
 
 func TestSourceEventRevisions(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
@@ -213,7 +219,7 @@ func TestSourceEventRevisions(t *testing.T) {
 
 func TestConcurrentObservations(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 
@@ -263,7 +269,7 @@ func TestConcurrentObservations(t *testing.T) {
 
 func TestObservationRollsBackWhenEventInsertFails(t *testing.T) {
 	db, _ := testDB(t)
-	h := engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 
@@ -301,7 +307,7 @@ func TestMigrationDown(t *testing.T) {
 	var gone bool
 	if err := db.QueryRowContext(ctx, `
 		SELECT count(*) = 0 FROM information_schema.tables
-		WHERE table_schema = current_schema() AND table_name IN ('projects', 'source_events', 'builds', 'deliveries')`).Scan(&gone); err != nil || !gone {
+		WHERE table_schema = current_schema() AND table_name IN ('projects', 'source_events', 'builds', 'deliveries', 'purged_project_ids')`).Scan(&gone); err != nil || !gone {
 		t.Fatalf("expected all Engine tables removed, got %t, err=%v", gone, err)
 	}
 }

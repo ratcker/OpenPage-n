@@ -2,16 +2,23 @@ from django.contrib import admin, messages
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.decorators import method_decorator
 from django.views.decorators.http import require_http_methods, require_POST
 
-from .engine_api import EngineAPIError, EngineRegistrationError, get_project_state
+from .engine_api import (
+    EngineAPIError,
+    EngineNotFound,
+    EngineRegistrationError,
+    get_project_deletion,
+    get_project_state,
+)
 from .models import DeploymentApproval, Project
 from .sealing import SecretEncryptionError
 from .services import (
+    finalize_project_deletion,
     refresh_project_deletion,
     request_project_deletion,
     retry_registration,
@@ -93,42 +100,69 @@ class ProjectAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(self.refresh_deletion),
                 name="projects_project_refresh_deletion",
             ),
+            path(
+                "<uuid:project_id>/purge/",
+                self.admin_site.admin_view(self.purge_project),
+                name="projects_project_purge",
+            ),
             *super().get_urls(),
         ]
+
+    def _deployment_context(self, project, can_change):
+        try:
+            state = get_project_state(project.pk)
+        except EngineNotFound:
+            return {
+                "show_deployment": True,
+                "deployment_state": None,
+                "state_missing": True,
+            }
+        except EngineAPIError:
+            return {"show_deployment": True, "deployment_state": None}
+
+        approved = DeploymentApproval.objects.filter(
+            project=project,
+            source_sha=state["source_sha"],
+            config_revision=state["config_revision"],
+        ).exists()
+        context = {
+            "show_deployment": True,
+            "deployment_state": state,
+            "build_label": BUILD_LABELS[state["build_status"]],
+            "deployment_approved": approved,
+        }
+        if can_change and not approved and can_approve(project, state):
+            context["approval_token"] = signing.dumps(
+                approval_state(project.pk, state), salt=APPROVAL_SALT
+            )
+        return context
+
+    def _purge_available(self, project, context):
+        if project.deletion_status == Project.DeletionStatus.DELETED:
+            return True
+        if project.deletion_status == Project.DeletionStatus.ACTIVE:
+            state = context.get("deployment_state")
+            if not context.get("state_missing") and (not state or state["enabled"]):
+                return False
+        try:
+            return get_project_deletion(project.pk) == Project.DeletionStatus.DELETED
+        except EngineAPIError:
+            return False
 
     def render_change_form(
         self, request, context, add=False, change=False, form_url="", obj=None
     ):
-        if obj is not None and obj.deletion_status != Project.DeletionStatus.DELETED:
-            context["can_request_deletion"] = self.has_infrastructure_delete_permission(
-                request, obj
-            )
-            context["can_refresh_deletion"] = self.has_change_permission(request, obj)
-        if obj is not None and obj.deletion_status == Project.DeletionStatus.ACTIVE:
-            context["show_deployment"] = True
-            try:
-                state = get_project_state(obj.pk)
-            except EngineAPIError:
-                state = None
-            context["deployment_state"] = state
-            if state is not None:
-                context["build_label"] = BUILD_LABELS[state["build_status"]]
-                criteria = {
-                    "project": obj,
-                    "source_sha": state["source_sha"],
-                    "config_revision": state["config_revision"],
-                }
-                context["deployment_approved"] = DeploymentApproval.objects.filter(
-                    **criteria
-                ).exists()
-                if (
-                    self.has_change_permission(request, obj)
-                    and can_approve(obj, state)
-                    and not context["deployment_approved"]
-                ):
-                    context["approval_token"] = signing.dumps(
-                        approval_state(obj.pk, state), salt=APPROVAL_SALT
-                    )
+        if obj is not None:
+            can_change = self.has_change_permission(request, obj)
+            can_delete = self.has_infrastructure_delete_permission(request, obj)
+            if obj.deletion_status == Project.DeletionStatus.ACTIVE:
+                context.update(self._deployment_context(obj, can_change))
+            if can_delete and self._purge_available(obj, context):
+                context["can_purge"] = True
+                context["show_deployment"] = False
+            else:
+                context["can_request_deletion"] = can_delete
+                context["can_refresh_deletion"] = can_change
         return super().render_change_form(request, context, add, change, form_url, obj)
 
     @method_decorator(require_POST)
@@ -205,27 +239,16 @@ class ProjectAdmin(admin.ModelAdmin):
 
     @method_decorator(require_http_methods(("GET", "POST")))
     def confirm_infrastructure_deletion(self, request, project_id):
-        project = get_object_or_404(self.get_queryset(request), pk=project_id)
+        project = self.get_object(request, str(project_id))
         if not self.has_infrastructure_delete_permission(request, project):
             raise PermissionDenied
         change_page = f"{self.admin_site.name}:projects_project_change"
         if request.method == "POST":
             if request.POST.get("confirm") != "yes":
                 return redirect(request.path)
-            try:
-                request_project_deletion(project)
-            except EngineAPIError as error:
-                self.message_user(
-                    request,
-                    f"Engine не подтвердил удаление. Обновите состояние или повторите запрос. {error}",
-                    messages.ERROR,
-                )
-            else:
-                self.message_user(
-                    request,
-                    f"Состояние удаления — {project.get_deletion_status_display()}.",
-                )
-            return redirect(change_page, project.pk)
+            return self._deletion_response(request, project, request_project_deletion)
+        if project is None:
+            raise Http404
         if project.deletion_status == Project.DeletionStatus.DELETED:
             return redirect(change_page, project.pk)
         return TemplateResponse(
@@ -241,18 +264,35 @@ class ProjectAdmin(admin.ModelAdmin):
 
     @method_decorator(require_POST)
     def refresh_deletion(self, request, project_id):
-        project = get_object_or_404(self.get_queryset(request), pk=project_id)
+        project = self.get_object(request, str(project_id))
         if not self.has_change_permission(request, project):
             raise PermissionDenied
+        return self._deletion_response(request, project, refresh_project_deletion)
+
+    @method_decorator(require_POST)
+    def purge_project(self, request, project_id):
+        project = self.get_object(request, str(project_id))
+        if not self.has_infrastructure_delete_permission(request, project):
+            raise PermissionDenied
+        return self._deletion_response(request, project, finalize_project_deletion)
+
+    def _deletion_response(self, request, project, operation):
+        changelist = f"{self.admin_site.name}:projects_project_changelist"
+        if project is None:
+            # Страница могла остаться открытой после фонового удаления.
+            return redirect(changelist)
         try:
-            refresh_project_deletion(project)
+            status = operation(project)
         except EngineAPIError as error:
             self.message_user(
                 request,
-                f"Не удалось обновить состояние удаления. {error}",
+                f"Engine не подтвердил удаление. Обновите состояние или повторите запрос. {error}",
                 messages.ERROR,
             )
         else:
+            if status == Project.DeletionStatus.DELETED:
+                self.message_user(request, "Проект удалён.", messages.SUCCESS)
+                return redirect(changelist)
             self.message_user(
                 request,
                 f"Состояние удаления — {project.get_deletion_status_display()}.",

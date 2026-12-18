@@ -1,7 +1,6 @@
 import Footer from './Footer/Footer.jsx';
 import Header from './Header/Header.jsx';
 
-// Общий каркас
 export default function SiteLayout({ children }) {
   return (
     <div className="page">

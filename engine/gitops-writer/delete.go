@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 // DeleteProject удаляет каталог проекта и проверяет его отсутствие в удалённой ветке.
 func (w *Writer) DeleteProject(ctx context.Context, projectID string) error {
 	projectID = strings.ToLower(projectID)
-	if !uuid.MatchString(projectID) {
+	if !validate.UUID(projectID) {
 		return errors.New("invalid project UUID")
 	}
 	ref := "refs/heads/" + w.config.Branch

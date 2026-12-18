@@ -1,15 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
-function initials(name) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join('')
-    .toUpperCase() || 'OP';
-}
+import InitialsAvatar from '../../../components/InitialsAvatar.jsx';
 
 export function ProfileAvatar({ profile }) {
   const [failedUrl, setFailedUrl] = useState('');
@@ -26,18 +18,14 @@ export function ProfileAvatar({ profile }) {
     );
   }
 
-  return (
-    <span className="author-avatar" aria-hidden="true">
-      {initials(profile.display_name)}
-    </span>
-  );
+  return <InitialsAvatar className="author-avatar" name={profile.display_name} />;
 }
 
 export default function AuthorProfile({
   state,
   onCreate,
   onEdit,
-  onUpload,
+  uploadAction,
 }) {
   if (state.status === 'loading') {
     return (
@@ -58,7 +46,7 @@ export default function AuthorProfile({
         <div className="author-profile-copy">
           <p className="section-kicker">Режим читателя</p>
           <h2 id="public-reader-title">Публичный каталог</h2>
-          <p>Для просмотра общедоступных книг вход не требуется.</p>
+          <p>Публичные книги и статьи можно читать без входа.</p>
         </div>
       </section>
     );
@@ -75,7 +63,7 @@ export default function AuthorProfile({
         </div>
         <div className="author-profile-actions">
           <button
-            className="author-profile-button author-profile-button-primary"
+            className="author-profile-button"
             type="button"
             onClick={onCreate}
           >
@@ -131,13 +119,7 @@ export default function AuthorProfile({
         >
           Открыть публичный профиль
         </Link>
-        <button
-          className="author-profile-button author-profile-button-primary"
-          type="button"
-          onClick={onUpload}
-        >
-          Загрузить книгу
-        </button>
+        {uploadAction}
       </div>
     </section>
   );

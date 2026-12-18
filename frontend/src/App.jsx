@@ -19,9 +19,7 @@ import LoginPage from './pages/LoginPage/LoginPage/LoginPage.jsx';
 import ProfilePage from './pages/ProfilePage/ProfilePage.jsx';
 import ProjectCreatePage from './pages/projects/ProjectCreatePage.jsx';
 import ProjectsPage from './pages/projects/ProjectsPage.jsx';
-import RootPage from './pages/RootPage.jsx';
 
-// Авторизованному пользователю форма входа уже не нужна.
 function LoginRoute() {
   const { status } = useAuth();
   const location = useLocation();
@@ -32,66 +30,27 @@ function LoginRoute() {
   return <LoginPage />;
 }
 
-// Выбор страницы
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<RootPage />} />
+      <Route path="/" element={<Navigate to="/hub" replace />} />
       <Route path="/login" element={<LoginRoute />} />
       <Route path="/hub" element={<HubPage />} />
-      <Route
-        path="/projects"
-        element={(
-          <ProtectedRoute>
-            <ProjectsPage />
-          </ProtectedRoute>
-        )}
-      />
-      <Route
-        path="/projects/new"
-        element={(
-          <ProtectedRoute>
-            <ProjectCreatePage />
-          </ProtectedRoute>
-        )}
-      />
       <Route path="/knowledge" element={<KnowledgePage />} />
       <Route path="/knowledge/authors/:publicId" element={<PublicAuthorPage />} />
       <Route path="/knowledge/articles/:id" element={<ArticlePage />} />
-      <Route
-        path="/knowledge/articles/new"
-        element={(
-          <ProtectedRoute>
-            <ArticleEditorPage mode="create" />
-          </ProtectedRoute>
-        )}
-      />
-      <Route
-        path="/knowledge/articles/:id/edit"
-        element={(
-          <ProtectedRoute>
-            <ArticleEditorPage mode="edit" />
-          </ProtectedRoute>
-        )}
-      />
       <Route path="/knowledge/books/:id/read" element={<ReaderPage />} />
       <Route path="/knowledge/books/:id" element={<BookPage />} />
-      <Route
-        path="/knowledge/library"
-        element={(
-          <ProtectedRoute>
-            <LibraryPage />
-          </ProtectedRoute>
-        )}
-      />
-      <Route
-        path="/profile"
-        element={(
-          <ProtectedRoute>
-            <ProfilePage />
-          </ProtectedRoute>
-        )}
-      />
+
+      <Route element={<ProtectedRoute />}>
+        <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/projects" element={<ProjectsPage />} />
+        <Route path="/projects/new" element={<ProjectCreatePage />} />
+        <Route path="/knowledge/library" element={<LibraryPage />} />
+        <Route path="/knowledge/articles/new" element={<ArticleEditorPage mode="create" />} />
+        <Route path="/knowledge/articles/:id/edit" element={<ArticleEditorPage mode="edit" />} />
+      </Route>
+
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

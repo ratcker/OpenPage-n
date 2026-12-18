@@ -8,8 +8,9 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.views.decorators.debug import sensitive_variables
 
-from .validators import DNS_NAME, SOURCE_SHA
+from .validators import DNS_LABEL, SOURCE_SHA, normalize_subdomain
 
+REQUEST_TIMEOUT = 10
 MAX_RESPONSE_BYTES = 128 * 1024
 BUILD_STATUSES = ("pending", "running", "succeeded", "failed", "superseded")
 DELETION_STATUSES = ("active", "deleting", "deleted")
@@ -19,22 +20,40 @@ class EngineAPIError(RuntimeError):
     pass
 
 
+class EngineNotFound(EngineAPIError):
+    pass
+
+
 class EngineRegistrationError(EngineAPIError):
     project_id = None
 
 
-def project_hostname(subdomain):
+def project_base_domain():
     domain = settings.PROJECTS_BASE_DOMAIN.strip().removesuffix(".")
     try:
-        hostname = f"{subdomain}.{domain}".encode("idna").decode("ascii").lower()
+        encoded = domain.encode("idna").lower()
+        encoded.decode("idna")  # Проверяем и уже закодированные метки xn--.
     except UnicodeError:
-        hostname = ""
+        return None
+    domain = encoded.decode("ascii")
     if (
-        len(hostname) > 253
-        or not DNS_NAME.fullmatch(hostname)
-        or re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", hostname)
+        len(domain) > 251  # Нужны ещё точка и хотя бы один символ поддомена.
+        or not all(re.fullmatch(DNS_LABEL, label) for label in domain.split("."))
+        or re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", domain)
     ):
+        return None
+    return domain
+
+
+def project_hostname(subdomain):
+    domain = project_base_domain()
+    if not domain:
         raise ValidationError("Укажите корректный базовый домен PROJECTS_BASE_DOMAIN.")
+    hostname = f"{normalize_subdomain(subdomain)}.{domain}"
+    if len(hostname) > 253 or re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", hostname):
+        raise ValidationError(
+            {"subdomain": "Укажите более короткий или другой поддомен."}
+        )
     return hostname
 
 
@@ -54,10 +73,8 @@ def registration_body(project, hostname):
     return body
 
 
-@sensitive_variables("token", "body", "data", "result")
-def _request(method, path, statuses, body=None):
+def _engine_endpoint():
     base_url = settings.ENGINE_API_URL
-    token = settings.ENGINE_PLATFORM_TOKEN
     try:
         url = urlsplit(base_url)
         port = url.port
@@ -66,20 +83,38 @@ def _request(method, path, statuses, body=None):
     if (
         url.scheme not in ("http", "https")
         or not url.hostname
+        or port == 0
         or url.username is not None
         or any(char in base_url for char in "?#")
         or not re.fullmatch(r"[!-~]+", base_url)
     ):
         raise EngineAPIError("Некорректный адрес ENGINE_API_URL.")
-    if not re.fullmatch(r"[!-~]+", token):
+    if not re.fullmatch(r"[!-~]+", settings.ENGINE_PLATFORM_TOKEN):
         raise EngineAPIError("Некорректный токен ENGINE_PLATFORM_TOKEN.")
+    return url
+
+
+def registration_domain():
+    """Доступность по локальным настройкам, без сетевого запроса в Engine."""
+    try:
+        _engine_endpoint()
+    except EngineAPIError:
+        return None
+    return project_base_domain()
+
+
+@sensitive_variables("headers", "body", "data", "result")
+def _request(method, path, statuses, body=None):
+    url = _engine_endpoint()
 
     connection = HTTPSConnection if url.scheme == "https" else HTTPConnection
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = {"Authorization": f"Bearer {settings.ENGINE_PLATFORM_TOKEN}"}
     if body is not None:
         headers["Content-Type"] = "application/json"
     try:
-        with closing(connection(url.hostname, port, timeout=10)) as http:
+        with closing(
+            connection(url.hostname, url.port, timeout=REQUEST_TIMEOUT)
+        ) as http:
             http.request(
                 method,
                 url.path.rstrip("/") + path,
@@ -88,8 +123,12 @@ def _request(method, path, statuses, body=None):
             )
             with http.getresponse() as response:
                 http_status = response.status
+                if http_status == 404:
+                    raise EngineNotFound("Engine API вернул HTTP 404.")
                 if http_status not in statuses:
                     raise EngineAPIError(f"Engine API вернул HTTP {http_status}.")
+                if http_status == 204:
+                    return http_status, None
                 data = response.read(MAX_RESPONSE_BYTES + 1)
     except TimeoutError:
         raise EngineAPIError("Истекло время ожидания Engine API.") from None
@@ -123,6 +162,10 @@ def send_registration(project, body):
     return revision
 
 
+def _valid_revision(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
 def get_project_state(project_id):
     _, result = _request("GET", f"/internal/v1/projects/{project_id}/state", (200,))
     source_sha = result.get("source_sha")
@@ -132,20 +175,22 @@ def get_project_state(project_id):
     if (
         result.get("id") != str(project_id)
         or type(result.get("enabled")) is not bool
-        or type(observed_revision) is not int
-        or not 0 <= observed_revision < 2**63
-        or type(config_revision) is not int
-        or not 0 <= config_revision < 2**63
+        or not _valid_revision(observed_revision)
+        or not _valid_revision(config_revision)
         or (
             source_sha is not None
             and (
                 not isinstance(source_sha, str) or not SOURCE_SHA.fullmatch(source_sha)
             )
         )
-        or (build_status is not None and build_status not in BUILD_STATUSES)
         or (
             build_status is not None
-            and (source_sha is None or observed_revision == 0 or config_revision == 0)
+            and (
+                build_status not in BUILD_STATUSES
+                or source_sha is None
+                or observed_revision == 0
+                or config_revision == 0
+            )
         )
     ):
         raise EngineAPIError("Engine API вернул некорректное состояние проекта.")
@@ -171,3 +216,33 @@ def delete_project(project_id):
 def get_project_deletion(project_id):
     _, result = _request("GET", f"/internal/v1/projects/{project_id}/deletion", (200,))
     return _project_deletion_status(project_id, result, DELETION_STATUSES)
+
+
+def purge_project(project_id):
+    _request("POST", f"/internal/v1/projects/{project_id}/purge", (204,))
+
+
+def build_history(project_id):
+    _, result = _request("GET", f"/internal/v1/projects/{project_id}/builds", (200,))
+    if (
+        result.get("id") != str(project_id)
+        or not isinstance(result.get("builds"), list)
+        or not _valid_revision(result.get("observed_revision"))
+        or not _valid_revision(result.get("config_revision"))
+    ):
+        raise EngineAPIError("Некорректная история сборок.")
+    return result
+
+
+def queue_build(project_id, revisions):
+    code, result = _request(
+        "POST",
+        f"/internal/v1/projects/{project_id}/builds",
+        (202, 409),
+        json.dumps(revisions).encode("ascii"),
+    )
+    if code == 409:
+        return None
+    if not isinstance(result.get("id"), str):
+        raise EngineAPIError("Некорректный ответ при запуске сборки.")
+    return {"id": result["id"]}

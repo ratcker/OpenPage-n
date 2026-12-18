@@ -1,7 +1,6 @@
 package watcher
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/apiclient"
 )
 
 const projectsPath = "/internal/v1/watcher/projects"
@@ -29,31 +29,15 @@ type observation struct {
 }
 
 type Client struct {
-	baseURL string
-	token   string
-	http    http.Client
+	api *apiclient.Client
 }
 
 func NewClient(baseURL, token string) (*Client, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.Hostname() == "" || u.User != nil || strings.ContainsAny(baseURL, "?#") {
-		return nil, errors.New("ENGINE_API_URL must be an HTTP or HTTPS URL without credentials, query or fragment")
+	api, err := apiclient.New(baseURL, token, 10*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("ENGINE_API_URL / ENGINE_WATCHER_TOKEN: %w", err)
 	}
-	if token == "" || strings.IndexFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) != -1 {
-		return nil, errors.New("ENGINE_WATCHER_TOKEN must contain nonempty printable ASCII without spaces")
-	}
-
-	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   token,
-		http: http.Client{
-			Timeout: 10 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}, nil
+	return &Client{api: api}, nil
 }
 
 func (c *Client) projects(ctx context.Context) ([]project, error) {
@@ -71,13 +55,10 @@ func (c *Client) projects(ctx context.Context) ([]project, error) {
 }
 
 func (c *Client) observe(ctx context.Context, p project, sha string) error {
-	body, err := json.Marshal(observation{
+	body := observation{
 		PreviousSHA:      p.ObservedSHA,
 		PreviousRevision: *p.ObservedRevision,
 		SHA:              sha,
-	})
-	if err != nil {
-		return err
 	}
 	resp, err := c.request(ctx, http.MethodPost, projectsPath+"/"+url.PathEscape(p.ID)+"/observations", body)
 	if err != nil {
@@ -91,16 +72,8 @@ func (c *Client) observe(ctx context.Context, p project, sha string) error {
 	return nil
 }
 
-func (c *Client) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, errors.New("could not build Engine API request")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
+func (c *Client) request(ctx context.Context, method, path string, payload any) (*http.Response, error) {
+	resp, err := c.api.Do(ctx, method, path, payload, nil)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, errors.New("Engine API request timed out")

@@ -12,7 +12,7 @@ export default function BookLibraryAction({
   if (authStatus === 'anonymous') {
     return (
       <Link
-        className="book-library-action book-library-login"
+        className="book-library-action"
         to="/login"
         state={{ from: loginFrom }}
       >

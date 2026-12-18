@@ -247,7 +247,7 @@ class RegistrationTests(APITestCase):
             old_values,
         )
 
-    @patch("accounts.views.send_mail", side_effect=RuntimeError("SMTP error"))
+    @patch("accounts.registration.send_mail", side_effect=RuntimeError("SMTP error"))
     def test_email_failure_does_not_leave_new_pending_request(self, _send):
         response = self.client.post(
             self.url,
@@ -286,7 +286,7 @@ class RegistrationTests(APITestCase):
         )
 
         with patch(
-            "accounts.views.send_mail",
+            "accounts.registration.send_mail",
             side_effect=RuntimeError("SMTP error"),
         ):
             response = self.client.post(

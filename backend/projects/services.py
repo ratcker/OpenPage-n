@@ -1,16 +1,22 @@
 import secrets
+from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from .engine_api import (
+    REQUEST_TIMEOUT,
     EngineAPIError,
+    EngineNotFound,
     EngineRegistrationError,
     delete_project,
     get_project_deletion,
+    get_project_state,
     project_hostname,
+    purge_project,
     registration_body,
     send_registration,
 )
@@ -94,7 +100,11 @@ def mark_registration_failed(project_id):
 
 def request_project_deletion(project):
     if project.deletion_status == Project.DeletionStatus.DELETED:
-        return project.deletion_status
+        return refresh_project_deletion(project)
+    # Запрос может дойти до Engine, даже если Django не получит ни одного ответа.
+    Project.objects.filter(
+        pk=project.pk, deletion_status=Project.DeletionStatus.ACTIVE
+    ).update(deletion_requested_at=timezone.now())
     try:
         status = delete_project(project.pk)
     except EngineAPIError:
@@ -106,23 +116,84 @@ def request_project_deletion(project):
 
 
 def refresh_project_deletion(project):
-    if project.deletion_status == Project.DeletionStatus.DELETED:
-        return project.deletion_status
     return _save_project_deletion(project, get_project_deletion(project.pk))
 
 
+def finalize_project_deletion(project):
+    status = get_project_deletion(project.pk)
+    if status != Project.DeletionStatus.DELETED:
+        raise EngineAPIError("Очистка инфраструктуры ещё не завершена.")
+    return _save_project_deletion(project, status)
+
+
+def sync_project(project):
+    if project.deletion_status == Project.DeletionStatus.ACTIVE:
+        try:
+            state = get_project_state(project.pk)
+        except EngineNotFound:
+            # После ручного purge /state исчезает. Нужна квитанция /deletion.
+            pass
+        except EngineAPIError:
+            return
+        else:
+            project.build_status = state.get("build_status")
+            if state.get("enabled") is not False or not project.enabled:
+                return
+    try:
+        refresh_project_deletion(project)
+    except EngineAPIError:
+        # Недоступность Engine не должна скрывать текущий проект.
+        pass
+
+
 def _save_project_deletion(project, status):
-    previous = {
-        Project.DeletionStatus.DELETING: (Project.DeletionStatus.ACTIVE,),
-        Project.DeletionStatus.DELETED: (
-            Project.DeletionStatus.ACTIVE,
-            Project.DeletionStatus.DELETING,
-        ),
-    }.get(status)
-    if previous:
-        # Запоздавший ответ Engine не должен отменять уже подтверждённое удаление.
-        Project.objects.filter(pk=project.pk, deletion_status__in=previous).update(
-            deletion_status=status, enabled=False, updated_at=timezone.now()
+    states = Project.DeletionStatus
+    row = Project.objects.filter(pk=project.pk)
+    if status in (states.DELETING, states.DELETED):
+        # До подтверждения purge проект занимает слот, даже если Engine уже
+        # завершил очистку. Сбой между двумя БД оставляет задание для повтора.
+        row.filter(deletion_status=states.ACTIVE).update(
+            deletion_status=states.DELETING,
+            deletion_requested_at=None,
+            enabled=False,
+            updated_at=timezone.now(),
         )
-    project.refresh_from_db(fields=("deletion_status", "enabled"))
+        project.build_status = None
+    try:
+        project.refresh_from_db(fields=("deletion_status", "enabled"))
+    except Project.DoesNotExist:
+        # В том числе если параллельная синхронизация завершилась первой.
+        project.deletion_status, project.enabled = states.DELETED, False
+        return states.DELETED
+    if status == states.DELETED:
+        purge_project(project.pk)
+        # Django удаляет и DeploymentApproval в той же транзакции.
+        row.filter(deletion_status__in=(states.DELETING, states.DELETED)).delete()
+        project.deletion_status, project.enabled = states.DELETED, False
     return project.deletion_status
+
+
+def reconcile_project_deletion():
+    # Один проект за проход. Незавершённая очистка или недоступный Engine
+    # не должны задерживать остальные проекты в очереди.
+    states = Project.DeletionStatus
+    pending = Project.objects.filter(
+        Q(deletion_status__in=(states.DELETING, states.DELETED))
+        | Q(deletion_requested_at__isnull=False)
+    )
+    project = (
+        pending.only("pk", "deletion_status", "enabled")
+        .order_by("updated_at", "pk")
+        .first()
+    )
+    if project is not None:
+        now = timezone.now()
+        pending.filter(pk=project.pk).update(updated_at=now)
+        status = refresh_project_deletion(project)
+        # Ранний active может опередить DELETE. Не снимаем и более новый запрос.
+        if status == states.ACTIVE:
+            pending.filter(
+                pk=project.pk,
+                deletion_status=states.ACTIVE,
+                deletion_requested_at__lte=now - timedelta(seconds=REQUEST_TIMEOUT),
+            ).update(deletion_requested_at=None)

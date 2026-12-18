@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 const branch = "refs/heads/openpage"
@@ -17,8 +17,8 @@ const defaultGitTimeout = 30 * time.Second
 
 // RemoteSHA читает SHA ветки опенпейч без клонирования репозитория.
 func RemoteSHA(ctx context.Context, repository string) (string, error) {
-	if err := validateURL(repository); err != nil {
-		return "", err
+	if !validate.RepositoryURL(repository) {
+		return "", errors.New("repository must be a public HTTPS URL")
 	}
 
 	// Для прямых вызовов тоже нужен тайм-аут; CLI задаёт свой срок через контекст.
@@ -34,7 +34,9 @@ func RemoteSHA(ctx context.Context, repository string) (string, error) {
 	}
 	defer os.RemoveAll(workDir)
 
-	cmd := exec.CommandContext(ctx, "git", "-c", "credential.helper=", "-c", "http.followRedirects=false", "ls-remote", "--exit-code", "--refs", repository, branch)
+	cmd := exec.CommandContext(ctx, "git",
+		"-c", "credential.helper=", "-c", "http.followRedirects=false",
+		"ls-remote", "--exit-code", "--refs", repository, branch)
 	cmd.Dir = workDir
 	cmd.Env = gitEnvironment()
 	cmd.WaitDelay = time.Second
@@ -48,39 +50,15 @@ func RemoteSHA(ctx context.Context, repository string) (string, error) {
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
-			return "", errors.New("branch refs/heads/openpage not found")
+			return "", fmt.Errorf("branch %s not found", branch)
 		}
 		return "", fmt.Errorf("git ls-remote failed: %w", err)
 	}
 	sha, ref, found := strings.Cut(strings.TrimSuffix(string(output), "\n"), "\t")
-	if !found || ref != branch || !validSHA(sha) {
+	if !found || ref != branch || !validate.SHA(sha) {
 		return "", errors.New("invalid git ls-remote response")
 	}
 	return sha, nil
-}
-
-func validateURL(repository string) error {
-	u, err := url.Parse(repository)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path == "" || u.Path == "/" || (u.Port() != "" && u.Port() != "443") {
-		return errors.New("repository must be an HTTPS URL without credentials, query, fragment, or nonstandard port")
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
-		return errors.New("repository host must be a DNS name, not localhost or an IP address")
-	}
-	return nil
-}
-
-func validSHA(sha string) bool {
-	if len(sha) != 40 && len(sha) != 64 {
-		return false
-	}
-	for _, c := range sha {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func gitEnvironment() []string {

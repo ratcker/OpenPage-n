@@ -1,4 +1,3 @@
-// Форма входа и регистрации
 export default function AuthForm({
   mode,
   error,

@@ -1,4 +1,3 @@
-// Подтверждение почты
 export default function VerificationDialog({
   email,
   error,

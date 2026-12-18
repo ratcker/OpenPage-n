@@ -1,6 +1,13 @@
-#настройки Caddy для раздачи статики
 :8080 {
     root * /srv
-    try_files {path} /index.html
-    file_server
+
+    # Не подменяем отсутствующий модуль или шрифт HTML-страницей.
+    handle /assets/* {
+        file_server
+    }
+    handle {
+        header Cache-Control "no-cache"
+        try_files {path} /index.html
+        file_server
+    }
 }

@@ -7,7 +7,6 @@ import SiteLayout from '../../../components/SiteLayout.jsx';
 import AuthForm from '../AuthForm.jsx';
 import VerificationDialog from '../VerificationDialog/VerificationDialog.jsx';
 
-// Вход и регистрация
 export default function LoginPage() {
   const { login } = useAuth();
   const location = useLocation();

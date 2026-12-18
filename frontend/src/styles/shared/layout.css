@@ -13,7 +13,7 @@
 }
 
 .container {
-  width: min(calc(100% - 64px), var(--content-width));
+  width: min(calc(100% - var(--gutter) * 2), var(--content-width));
   margin-inline: auto;
 }
 
@@ -24,6 +24,7 @@
   left: 12px;
   padding: 10px 14px;
   border-radius: 8px;
+  color: var(--primary-ink);
   background: var(--accent-dark);
   transform: translateY(-160%);
 }

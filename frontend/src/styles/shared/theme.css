@@ -1,16 +1,74 @@
-/* Палитра */
+@font-face {
+  font-family: Golos;
+  src: url("../../assets/fonts/golos.ttf") format("truetype");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --paper: #26282b;
+  --panel: #303236;
+  --ink: #e4e6e5;
+  --muted: #b6bbb9;
+  --rule: #4b4e52;
+  --input-line: #74797d;
+  --accent: #abc49e;
+  --primary-ink: #222b21;
+  --field: #2b2d31;
+  --hover: #3a3f40;
+  --mark-frame: #d6ddd3;
+  --art-mark: #9ab38f;
+  --art-one: #a4af9e;
+  --art-two: #879283;
+  --art-three: #67736a;
+  --art-four: #4e5856;
+  --state-fill: #343e36;
+  --cover-a: #3c453e;
+  --cover-b: #383f42;
+  --cover-c: #46433d;
+  --type: Golos, system-ui, sans-serif;
+  --display: var(--type);
+  font-family: var(--type);
   font-synthesis: none;
-  text-rendering: auto;
-  --background: #0d0b12;
-  --surface: #131118;
-  --line: #29252f;
-  --text: #f5f3f7;
-  --soft-text: #c8c3cf;
-  --muted-text: #898390;
-  --accent: #8f5cff;
-  --accent-dark: #7542da;
-  --content-width: 1120px;
+  --gutter: clamp(18px, 5vw, 72px);
+  --content-width: 1035px;
+  --radius: 7px;
+  --background: var(--paper);
+  --surface: var(--panel);
+  --line: var(--rule);
+  --text: var(--ink);
+  --soft-text: var(--ink);
+  --muted-text: var(--muted);
+  --accent-dark: var(--accent);
+  --error: #edb9b9;
+  --error-bg: #412f31;
+  --error-line: #b47878;
+}
+
+:root[data-palette="sage"] {
+  color-scheme: light;
+  --paper: #f0f5ee;
+  --panel: #fbfdf8;
+  --ink: #2a4135;
+  --muted: #4f6858;
+  --rule: #c0d0bd;
+  --input-line: #77907d;
+  --accent: #436e5c;
+  --primary-ink: #fbfdf8;
+  --field: #fdfff9;
+  --art-one: #4c7462;
+  --art-mark: #658777;
+  --art-two: #86aa95;
+  --art-three: #a9c5b1;
+  --art-four: #cfded0;
+  --mark-frame: var(--art-one);
+  --hover: color-mix(in srgb, var(--panel), var(--art-mark) 22%);
+  --state-fill: #e5eee2;
+  --cover-a: color-mix(in srgb, var(--panel), var(--art-two) 31%);
+  --cover-b: color-mix(in srgb, var(--panel), var(--art-three) 44%);
+  --cover-c: color-mix(in srgb, var(--panel), var(--art-four) 54%);
+  --error: #923d44;
+  --error-bg: #faeeeb;
+  --error-line: #ad7377;
 }

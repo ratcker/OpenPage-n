@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getProjects } from '../../api/projects.js';
 
 export default function useProjects() {
-  const [projects, setProjects] = useState(null);
+  const [result, setResult] = useState({ projects: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -15,8 +15,13 @@ export default function useProjects() {
     setLoading(true);
     setError(false);
     getProjects()
-      .then((items) => {
-        if (active) setProjects(items);
+      .then((data) => {
+        if (active) {
+          setResult((previous) => ({
+            ...data,
+            removed: previous.projects?.length > 0 && data.projects.length === 0,
+          }));
+        }
       })
       .catch(() => {
         if (active) setError(true);
@@ -30,5 +35,5 @@ export default function useProjects() {
     };
   }, [attempt]);
 
-  return { projects, loading, error, reload };
+  return { ...result, loading, error, reload };
 }
