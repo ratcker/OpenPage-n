@@ -1,22 +1,27 @@
-
-
-.article-reading-shell {
-  padding: 42px 48px 64px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+.article-page-content {
+  max-width: 782px;
 }
 
 .article-reading-header {
-  padding-bottom: 34px;
+  padding-block: clamp(15px, 2.4vw, 26px) clamp(20px, 3vw, 34px);
   border-bottom: 1px solid var(--line);
 }
 
 .article-reading-header h1 {
   margin: 18px 0 0;
-  font-size: clamp(2rem, 5vw, 3.2rem);
+  max-width: 17ch;
+  font-size: clamp(37px, 5.2vw, 68px);
   font-weight: 640;
-  line-height: 1.12;
+  letter-spacing: -.054em;
+  line-height: 1.02;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.article-reading-shell .markdown-content {
+  max-width: 67ch;
+  font-size: 16px;
+  line-height: 1.65;
 }
 
 .article-reading-meta,
@@ -47,10 +52,10 @@
 
 .article-reading-meta > span:last-child {
   padding: 4px 7px;
-  border: 1px solid #4d3b68;
+  border: 1px solid var(--rule);
   border-radius: 5px;
-  color: #c9b6ef;
-  background: #1b1523;
+  color: var(--accent);
+  background: var(--state-fill);
 }
 
 .article-owner-actions {
@@ -62,10 +67,10 @@
 .article-action-error {
   margin: 16px 0 0;
   padding: 11px 13px;
-  border: 1px solid #59383f;
+  border: 1px solid var(--error-line);
   border-radius: 7px;
-  color: #efb7bb;
-  background: #211419;
+  color: var(--error);
+  background: var(--error-bg);
   font-size: 0.76rem;
   line-height: 1.45;
 }

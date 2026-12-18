@@ -1,75 +1,24 @@
-/* Шапка */
-.header {
-  border-bottom: 1px solid var(--line);
-  background: rgba(13, 11, 18, 0.94);
+.header { border-bottom: 1px solid var(--rule); background: color-mix(in srgb, var(--paper), var(--panel) 40%); }
+.header-inner, .nav, .brand, .profile, .header-actions { display: flex; align-items: center; }
+.header-inner { min-height: 64px; gap: clamp(9px, 2vw, 23px); }
+.brand { gap: 9px; font-size: 24px; font-weight: 700; line-height: 1; letter-spacing: -.055em; }
+.header .nav { display: flex; gap: clamp(5px,1.3vw,20px); margin-left: auto; }
+.nav a { display: inline-flex; align-items: center; gap: 7px; padding: 6px 8px; min-height: 40px; border-radius: 5px; font-size: 13px; white-space: nowrap; color: var(--muted); }
+.nav a[aria-current], .nav a:hover { color: var(--ink); background: var(--hover); }
+.nav a[aria-current] { font-weight: 640; }
+.nav svg, .profile svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.header-actions { gap: clamp(16px, 2.2vw, 26px); }
+.profile { min-height: 36px; padding: 5px 9px; background: transparent; color: var(--ink); border: 1px solid var(--rule); border-radius: var(--radius); }
+.profile[aria-current] { color: var(--accent); border-color: currentColor; }
+.profile:hover { background: var(--hover); }
+@media (max-width: 900px) {
+  .header-inner { flex-wrap: wrap; justify-content: space-between; gap: 4px; padding-block: 8px 3px; }
+  .header .nav { order: 1; width: 100%; justify-content: space-between; margin: 0; gap: 2px; }
+  .brand { font-size: 21px; }
+  .nav a { font-size: 12px; min-height: 35px; }
 }
-
-.header-inner,
-.header-actions,
-.nav,
-.brand,
-.profile {
-  display: flex;
-  align-items: center;
+@media (max-width: 540px) {
+  .nav a { padding-inline: 5px; }
+  .nav svg { display: none; }
 }
-
-.header-inner {
-  min-height: 72px;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.brand {
-  gap: 10px;
-  white-space: nowrap;
-  font-size: 1.05rem;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.brand img {
-  width: 25px;
-  height: 21px;
-}
-
-.header-actions {
-  gap: 28px;
-}
-
-.nav {
-  gap: 24px;
-}
-
-.nav a {
-  padding: 9px 0;
-  color: var(--muted-text);
-  font-size: 0.875rem;
-}
-
-.nav a:hover {
-  color: var(--text);
-}
-
-.profile {
-  min-height: 38px;
-  gap: 8px;
-  padding: 4px 12px 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--soft-text);
-  background: var(--surface);
-  font-size: 0.8125rem;
-}
-
-.profile:hover {
-  border-color: #4b4358;
-  color: var(--text);
-}
-
-.profile svg {
-  width: 20px;
-  fill: none;
-  stroke: #b9a1eb;
-  stroke-linecap: round;
-  stroke-width: 1.4;
-}
+@media (max-width: 360px) { .nav a { font-size: 11px; } }

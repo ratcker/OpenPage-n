@@ -9,10 +9,10 @@
   align-items: center;
   justify-content: center;
   padding: 0 15px;
-  border: 1px solid #3d3449;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--soft-text);
-  background: #18141e;
+  background: var(--field);
   cursor: pointer;
   font-size: 0.78rem;
   font-weight: 600;
@@ -20,13 +20,13 @@
 
 /* Destructive action: delete article */
 .article-owner-actions button {
-  border-color: #59383f;
-  color: #e8a9ad;
+  border-color: var(--error-line);
+  color: var(--error);
 }
 
 .article-owner-actions a:hover,
 .article-editor-actions a:hover {
-  border-color: #7050a5;
+  border-color: var(--input-line);
   color: var(--text);
 }
 

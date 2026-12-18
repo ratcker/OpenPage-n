@@ -2,6 +2,14 @@
 
 {% block object-tools-items %}
   {{ block.super }}
+  {% if can_purge %}
+    <li>
+      <form method="post" action="{% url 'admin:projects_project_purge' original.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="button">Окончательно удалить данные проекта</button>
+      </form>
+    </li>
+  {% endif %}
   {% if can_request_deletion %}
     <li><a href="{% url 'admin:projects_project_delete_infrastructure' original.pk %}">Удалить проект со всей инфраструктурой</a></li>
   {% endif %}

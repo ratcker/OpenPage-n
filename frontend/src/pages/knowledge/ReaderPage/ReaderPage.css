@@ -5,7 +5,7 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
-  background: #0c0a10;
+  background: var(--paper);
 }
 
 .reader-page:fullscreen {
@@ -23,7 +23,7 @@
   gap: 24px;
   padding: 12px 22px;
   border-bottom: 1px solid var(--line);
-  background: rgba(19, 17, 24, 0.98);
+  background: var(--panel);
 }
 
 .reader-toolbar-book,
@@ -72,10 +72,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid #3d3746;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--soft-text);
-  background: #18151d;
+  background: var(--field);
   cursor: pointer;
   font-size: 0.76rem;
   font-weight: 600;
@@ -92,7 +92,7 @@
 .pdf-page-navigation button:hover:not(:disabled),
 .reader-error-state button:hover,
 .reader-error-state a:hover {
-  border-color: #7050a5;
+  border-color: var(--input-line);
   color: var(--text);
 }
 
@@ -103,7 +103,7 @@
 
 .reader-progress {
   min-width: 52px;
-  color: #c9b6ef;
+  color: var(--accent);
   font-size: 0.82rem;
   font-weight: 700;
   text-align: center;
@@ -114,7 +114,7 @@
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: #100e15;
+  background: var(--field);
 }
 
 .reader-format-controls button {
@@ -147,10 +147,10 @@
   bottom: -26px;
   margin: 0;
   padding: 5px 9px;
-  border: 1px solid #59383f;
+  border: 1px solid var(--error-line);
   border-radius: 6px;
-  color: #efb7bb;
-  background: #211419;
+  color: var(--error);
+  background: var(--error-bg);
   font-size: 0.68rem;
 }
 
@@ -188,7 +188,7 @@
   place-items: center;
   margin: 0;
   color: var(--muted-text);
-  background: #0c0a10;
+  background: var(--paper);
   font-size: 0.82rem;
 }
 
@@ -245,7 +245,7 @@
   gap: 7px;
   padding: 9px 16px;
   border-top: 1px solid var(--line);
-  background: rgba(19, 17, 24, 0.98);
+  background: var(--panel);
 }
 
 .pdf-page-scrubber {
@@ -305,10 +305,10 @@
   width: clamp(54px, 8vw, 72px);
   min-height: 40px;
   padding: 0 8px;
-  border: 1px solid #3d3746;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   color: var(--text);
-  background: #100e15;
+  background: var(--field);
   font: inherit;
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
@@ -328,10 +328,10 @@
   max-width: min(360px, calc(100% - 32px));
   margin: 0;
   padding: 7px 10px;
-  border: 1px solid #59383f;
+  border: 1px solid var(--error-line);
   border-radius: 6px;
-  color: #efb7bb;
-  background: #211419;
+  color: var(--error);
+  background: var(--error-bg);
   font-size: 0.68rem;
   line-height: 1.4;
 }
@@ -343,7 +343,7 @@
 .epub-reader-view {
   height: 100%;
   overflow: hidden;
-  border: 1px solid #332d3b;
+  border: 1px solid var(--rule);
   border-radius: 8px;
   opacity: 0;
   background: #f8f6f2;
@@ -392,4 +392,14 @@
 .reader-error-state a {
   min-width: 104px;
   padding: 0 16px;
+}
+@media (max-width: 760px) {
+  .reader-toolbar .book-publication-notice {
+    position: static;
+  }
+
+  .reader-toolbar .book-publication-notice > div {
+    left: 16px;
+    right: auto;
+  }
 }

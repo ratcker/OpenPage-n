@@ -2,12 +2,7 @@ from django.core.exceptions import ValidationError
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from .engine_api import (
-    BUILD_STATUSES,
-    EngineAPIError,
-    get_project_state,
-    project_hostname,
-)
+from .engine_api import BUILD_STATUSES, project_hostname
 from .models import Project
 from .validators import CONFIG_VALIDATOR
 
@@ -61,7 +56,9 @@ class ProjectCreateSerializer(serializers.Serializer):
 class ProjectSerializer(serializers.ModelSerializer):
     subdomain = serializers.SerializerMethodField()
     domain = serializers.SerializerMethodField()
-    build_status = serializers.SerializerMethodField()
+    build_status = serializers.ChoiceField(
+        choices=BUILD_STATUSES, allow_null=True, read_only=True
+    )
 
     class Meta:
         model = Project
@@ -86,20 +83,6 @@ class ProjectSerializer(serializers.ModelSerializer):
         except ValidationError:
             return None
 
-    @extend_schema_field(
-        serializers.ChoiceField(choices=BUILD_STATUSES, allow_null=True)
-    )
-    def get_build_status(self, project):
-        if (
-            self.context.get("skip_engine")
-            or project.deletion_status != Project.DeletionStatus.ACTIVE
-        ):
-            return None
-        try:
-            return get_project_state(project.pk).get("build_status")
-        except EngineAPIError:
-            return None
-
 
 class ProjectConflictSerializer(serializers.Serializer):
     code = serializers.ChoiceField(choices=("project_limit", "subdomain_conflict"))
@@ -108,7 +91,17 @@ class ProjectConflictSerializer(serializers.Serializer):
 
 class ProjectRegistrationErrorSerializer(serializers.Serializer):
     code = serializers.ChoiceField(
-        choices=("engine_registration_failed", "encryption_unavailable")
+        choices=(
+            "engine_registration_failed",
+            "encryption_unavailable",
+            "registration_unavailable",
+        )
     )
     detail = serializers.CharField()
     project = ProjectSerializer(allow_null=True)
+
+
+class RebuildSerializer(serializers.Serializer):
+    observed_revision = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    config_revision = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    last_build_id = serializers.UUIDField(allow_null=True)

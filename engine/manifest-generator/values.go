@@ -1,13 +1,12 @@
 package manifestgenerator
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -159,21 +158,11 @@ func BuildValues(spec ReleaseSpec) ([]byte, error) {
 			return nil, fmt.Errorf("sealed secret %q: encryptedData is required", name)
 		}
 		for key, value := range secret.EncryptedData {
-			if !isSealedValue(value) {
+			if !validate.SealedValue(value) {
 				return nil, fmt.Errorf("sealed secret %q key %q: expected a Sealed Secrets ciphertext", name, key)
 			}
 		}
 	}
 
 	return yaml.Marshal(spec)
-}
-
-func isSealedValue(value string) bool {
-	data, err := base64.StdEncoding.Strict().DecodeString(value)
-	if err != nil || len(data) < 2 {
-		return false
-	}
-	// Sealed Secrets prefixes the RSA-wrapped key with its length and appends a GCM tag.
-	keySize := int(binary.BigEndian.Uint16(data))
-	return keySize >= 128 && len(data) >= 2+keySize+16
 }

@@ -1,6 +1,7 @@
 FROM golang:1.22.12-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY internal/ ./internal/
 COPY source-watcher/ ./source-watcher/
 RUN CGO_ENABLED=0 go build -trimpath -o /source-watcher ./source-watcher
 

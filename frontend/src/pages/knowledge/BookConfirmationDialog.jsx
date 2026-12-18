@@ -1,10 +1,9 @@
+import { useId, useRef, useState } from 'react';
+
 export default function BookConfirmationDialog({
-  titleId,
-  descriptionId,
   kicker,
   title,
-  isPending,
-  error,
+  errorMessage,
   confirmLabel,
   pendingLabel,
   confirmClassName = '',
@@ -12,6 +11,26 @@ export default function BookConfirmationDialog({
   onConfirm,
   children,
 }) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const pendingRef = useRef(false);
+  const [isPending, setIsPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function handleConfirm() {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setIsPending(true);
+    setError('');
+    try {
+      await onConfirm();
+    } catch (requestError) {
+      pendingRef.current = false;
+      setIsPending(false);
+      setError(errorMessage(requestError));
+    }
+  }
+
   function handleBackdropClick(event) {
     if (!isPending && event.target === event.currentTarget) onClose();
   }
@@ -52,7 +71,7 @@ export default function BookConfirmationDialog({
             className={confirmClassName || undefined}
             type="button"
             disabled={isPending}
-            onClick={onConfirm}
+            onClick={handleConfirm}
           >
             {isPending ? pendingLabel : confirmLabel}
           </button>

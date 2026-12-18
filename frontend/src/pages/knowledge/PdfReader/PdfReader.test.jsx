@@ -337,6 +337,25 @@ describe('PdfReader', () => {
     expect(screen.getByText('5 / 10')).toBeInTheDocument();
   });
 
+  it('подгоняет PDF по ширине телефона, сохраняя страницу и выбранный масштаб', () => {
+    let resize;
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const view = renderPdf({ initialLocation: { type: 'pdf', page: 6 }, scale: 1.15 });
+    loadDocument(10);
+    act(() => resize([{ contentRect: { width: 350.5 } }]));
+    expect(pdfMockState.pageProps.get(6)).toMatchObject({ width: 350, scale: 1.15 });
+    act(() => resize([{ contentRect: { width: 840 } }]));
+    expect(pdfMockState.pageProps.get(6).width).toBeUndefined();
+    expect(screen.getByText('6 / 10')).toBeInTheDocument();
+    view.unmount();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
   it('не сбрасывает страницу при изменении масштаба', () => {
     const onPositionChange = vi.fn();
     const view = renderPdf({

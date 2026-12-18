@@ -39,9 +39,7 @@ export default function BookPage() {
   const [progress, setProgress] = useState(null);
   const [isAdding, setIsAdding] = useState(false);
   const [addError, setAddError] = useState('');
-  const [isEditing, setIsEditing] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isRemovingFromLibrary, setIsRemovingFromLibrary] = useState(false);
+  const [dialog, setDialog] = useState(null);
   const [shareStatus, setShareStatus] = useState('idle');
 
   useEffect(() => {
@@ -121,7 +119,7 @@ export default function BookPage() {
     }));
     setProgress(null);
     setAddError('');
-    setIsRemovingFromLibrary(false);
+    setDialog(null);
   }
 
   async function handleShare(book) {
@@ -243,7 +241,7 @@ export default function BookPage() {
               <button
                 className="book-library-action"
                 type="button"
-                onClick={() => setIsRemovingFromLibrary(true)}
+                onClick={() => setDialog('remove')}
               >
                 Убрать из библиотеки
               </button>
@@ -293,13 +291,13 @@ export default function BookPage() {
             </div>
             {book.can_edit === true && (
               <div className="book-owner-actions">
-                <button type="button" onClick={() => setIsEditing(true)}>
+                <button type="button" onClick={() => setDialog('edit')}>
                   Редактировать
                 </button>
                 <button
                   className="book-delete-action"
                   type="button"
-                  onClick={() => setIsDeleting(true)}
+                  onClick={() => setDialog('delete')}
                 >
                   Удалить книгу
                 </button>
@@ -315,8 +313,8 @@ export default function BookPage() {
     <SiteLayout>
       <div
         className="knowledge-page book-page"
-        aria-hidden={isEditing || isDeleting || isRemovingFromLibrary ? 'true' : undefined}
-        inert={isEditing || isDeleting || isRemovingFromLibrary}
+        aria-hidden={dialog ? 'true' : undefined}
+        inert={Boolean(dialog)}
       >
         <div className="container book-page-content">
           <Link className="public-author-back" to="/knowledge">← База знаний</Link>
@@ -324,24 +322,24 @@ export default function BookPage() {
         </div>
       </div>
 
-      {isEditing && state.book && (
+      {dialog === 'edit' && state.book && (
         <BookEditDialog
           book={state.book}
-          onClose={() => setIsEditing(false)}
+          onClose={() => setDialog(null)}
           onUpdated={handleUpdated}
         />
       )}
-      {isDeleting && state.book && (
+      {dialog === 'delete' && state.book && (
         <BookDeleteDialog
           book={state.book}
-          onClose={() => setIsDeleting(false)}
+          onClose={() => setDialog(null)}
           onDeleted={() => navigate('/knowledge', { replace: true })}
         />
       )}
-      {isRemovingFromLibrary && state.book && (
+      {dialog === 'remove' && state.book && (
         <BookLibraryRemoveDialog
           book={state.book}
-          onClose={() => setIsRemovingFromLibrary(false)}
+          onClose={() => setDialog(null)}
           onRemoved={handleRemovedFromLibrary}
         />
       )}

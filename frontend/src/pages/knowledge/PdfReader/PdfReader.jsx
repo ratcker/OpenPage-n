@@ -60,6 +60,9 @@ export default function PdfReader({
   onPositionChange,
   onContentError,
 }) {
+  const scrollRef = useRef(null);
+  const [pageWidth, setPageWidth] = useState();
+  const renderSize = `${pageWidth}:${scale}`;
   const currentPageRef = useRef(null);
   const resumePageRef = useRef(null);
   const renderedPagesRef = useRef(new Map());
@@ -68,7 +71,7 @@ export default function PdfReader({
   const navigationRef = useRef(null);
   const initialLocationRef = useRef(initialLocation);
   const contentUrlRef = useRef(contentUrl);
-  const scaleRef = useRef(scale);
+  const sizeRef = useRef(renderSize);
   const mountedRef = useRef(true);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(null);
@@ -80,7 +83,18 @@ export default function PdfReader({
 
   initialLocationRef.current = initialLocation;
   contentUrlRef.current = contentUrl;
-  scaleRef.current = scale;
+  sizeRef.current = renderSize;
+
+  // На телефоне при 100% страница помещается между полями области чтения.
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = Math.floor(entry.contentRect.width);
+      if (width > 0) setPageWidth(width < 760 ? width : undefined);
+    });
+    observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -110,7 +124,7 @@ export default function PdfReader({
     renderedPagesRef.current.clear();
     setIsReady(false);
     setPreloadErrors([]);
-  }, [scale]);
+  }, [renderSize]);
 
   useEffect(() => {
     setPreloadErrors((current) => current.filter(
@@ -138,7 +152,7 @@ export default function PdfReader({
     pendingReportRef.current = nextPage;
     setCurrentPage(nextPage);
 
-    if (renderedPagesRef.current.get(nextPage) === scale) {
+    if (renderedPagesRef.current.get(nextPage) === renderSize) {
       setIsReady(true);
       reportPage(nextPage);
       pendingReportRef.current = null;
@@ -201,9 +215,9 @@ export default function PdfReader({
     }
   }
 
-  function handlePageRendered(pageNumber, renderedScale, sourceUrl) {
-    if (sourceUrl !== contentUrlRef.current || !mountedRef.current) return;
-    renderedPagesRef.current.set(pageNumber, renderedScale);
+  function handlePageRendered(pageNumber, size, sourceUrl) {
+    if (sourceUrl !== contentUrlRef.current || !mountedRef.current || size !== sizeRef.current) return;
+    renderedPagesRef.current.set(pageNumber, size);
     if (pageNumber !== currentPageRef.current) {
       setPreloadErrors((current) => (
         current.includes(pageNumber)
@@ -212,10 +226,7 @@ export default function PdfReader({
       ));
     }
 
-    if (
-      pageNumber !== currentPageRef.current
-      || renderedScale !== scaleRef.current
-    ) return;
+    if (pageNumber !== currentPageRef.current) return;
 
     setIsReady(true);
     if (pendingReportRef.current === pageNumber) {
@@ -270,7 +281,7 @@ export default function PdfReader({
     <section className="pdf-reader" aria-label="PDF reader">
       <div className="pdf-reader-viewport">
         {!isReady && <p className="reader-renderer-loading">Подготавливаем PDF…</p>}
-        <div className={`pdf-reader-scroll${isReady ? ' is-ready' : ''}`}>
+        <div ref={scrollRef} className={`pdf-reader-scroll${isReady ? ' is-ready' : ''}`}>
           <Document
             key={contentUrl}
             className="pdf-reader-document"
@@ -292,6 +303,7 @@ export default function PdfReader({
                 >
                   <Page
                     pageNumber={pageNumber}
+                    width={pageWidth}
                     scale={scale}
                     devicePixelRatio={Math.min(window.devicePixelRatio || 1, 2)}
                     renderTextLayer={isCurrent}
@@ -299,7 +311,7 @@ export default function PdfReader({
                     loading=""
                     onLoadError={(error) => handlePageError(pageNumber, error, contentUrl)}
                     onRenderError={(error) => handlePageError(pageNumber, error, contentUrl)}
-                    onRenderSuccess={() => handlePageRendered(pageNumber, scale, contentUrl)}
+                    onRenderSuccess={() => handlePageRendered(pageNumber, renderSize, contentUrl)}
                   />
                 </div>
               );

@@ -5,7 +5,7 @@ import ProjectForm from './ProjectForm.jsx';
 import useProjects from './useProjects.js';
 
 export default function ProjectCreatePage() {
-  const { projects, loading, error, reload } = useProjects();
+  const { projects, baseDomain, registrationAvailable, loading, error, reload } = useProjects();
 
   if (projects?.some((project) => project.deletion_status !== 'deleted')) {
     return <Navigate to="/projects" replace state={{ notice: 'limit' }} />;
@@ -13,19 +13,28 @@ export default function ProjectCreatePage() {
 
   return (
     <SiteLayout>
-      <div className="container projects-page project-create">
+      <div className="container projects-page">
         <Link className="projects-back" to="/projects">← Мои проекты</Link>
         <header className="projects-heading">
           <h1>Создание проекта</h1>
         </header>
-        {loading && <p role="status">Загружаем проекты…</p>}
-        {error && (
+        {loading && !projects && <p role="status">Загружаем проекты…</p>}
+        {(error || registrationAvailable === false) && (
           <div className="projects-panel" role="alert">
-            <p>Не удалось проверить наличие проекта.</p>
-            <button type="button" className="projects-button" onClick={reload}>Повторить</button>
+            <p>{error
+              ? 'Не удалось проверить наличие проекта.'
+              : 'Создание проектов временно недоступно. Попробуйте позже.'}</p>
+            <button type="button" className="projects-button" onClick={reload} disabled={loading}>
+              {loading ? 'Проверяем…' : 'Повторить'}
+            </button>
           </div>
         )}
-        {projects && !loading && !error && <ProjectForm />}
+        {projects && (
+          <ProjectForm
+            baseDomain={baseDomain}
+            canSubmit={registrationAvailable && !loading && !error}
+          />
+        )}
       </div>
     </SiteLayout>
   );

@@ -1,13 +1,13 @@
-
-
 .author-profile {
   display: grid;
+  min-width: 0;
   justify-items: start;
-  gap: 18px;
-  padding: 26px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+  gap: 8px;
+}
+
+.author-profile-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .author-avatar {
@@ -16,10 +16,10 @@
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid #66479b;
+  border: 1px solid var(--rule);
   border-radius: 8px;
-  color: #e9e0fb;
-  background: linear-gradient(145deg, #7045c9, #332248);
+  color: var(--accent);
+  background: var(--state-fill);
   font-size: 0.9rem;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -29,7 +29,7 @@
 .author-avatar-image {
   padding: 0;
   overflow: hidden;
-  background: #17131d;
+  background: var(--field);
 }
 
 .author-avatar-image img {
@@ -58,31 +58,14 @@
 
 .author-profile-actions {
   width: 100%;
-  display: grid;
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
 }
 
 .author-profile-button {
-  width: 100%;
-  min-height: 40px;
-  padding: 0 14px;
-  border: 1px solid #3d3449;
-  border-radius: 8px;
-  color: var(--soft-text);
-  background: #18141e;
   cursor: pointer;
   font-size: 0.8rem;
-  font-weight: 600;
-}
-
-.author-profile-button:hover {
-  border-color: #7050a5;
-  color: var(--text);
-}
-
-.author-profile-button:disabled {
-  cursor: default;
-  opacity: 0.6;
 }
 
 .author-profile-link {
@@ -91,13 +74,31 @@
   text-align: center;
 }
 
-.author-profile-button-primary {
-  border-color: #68499b;
-  color: #e9e0fb;
-  background: #2a2037;
+.articles-workspace :is(.author-profile-button, .book-upload-trigger) {
+  width: auto;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-weight: 450;
+  text-decoration: underline;
+  text-underline-offset: .23em;
 }
 
-.author-profile-button-primary:hover {
-  border-color: #8f68ca;
-  background: #332542;
+@media (max-width: 720px) {
+  .articles-workspace .author-profile {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 5px 13px;
+  }
+
+  .articles-workspace .author-profile-actions {
+    grid-column: 1 / -1;
+  }
+
+  .articles-workspace .author-avatar {
+    width: 48px;
+    height: 48px;
+  }
 }

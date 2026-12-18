@@ -10,8 +10,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/ratcker/OpenPage-n/engine/engine-api/internal"
 )
 
 const (
@@ -42,7 +40,7 @@ type deliveryResponse struct {
 }
 
 func TestSchedulerAuthAndValidation(t *testing.T) {
-	h := schedulerHandler(nil)
+	h := testHandler(nil)
 	path := deliveriesPath + "/" + projectID
 	for _, token := range []string{"", ciTestToken, watcherTestToken, platformTestToken} {
 		expectStatus(t, request(h, "GET", deliveriesPath, token, ""), 401)
@@ -52,6 +50,8 @@ func TestSchedulerAuthAndValidation(t *testing.T) {
 	expectStatus(t, request(h, "POST", claimPath, schedulerTestToken, ""), 401)
 	expectStatus(t, request(h, "POST", createPath, schedulerTestToken, "{}"), 401)
 	expectStatus(t, request(h, "PATCH", deliveriesPath+"/invalid", schedulerTestToken, "{}"), 400)
+	expectStatus(t, request(h, "GET", deliveriesPath+"?status=review", platformTestToken, ""), 401)
+	expectStatus(t, request(h, "GET", deliveriesPath+"?status=unknown", schedulerTestToken, ""), 400)
 	for _, body := range []string{
 		`{}`, `null`, `{"status":"running","attempt":1}`, `{"status":"publishing","attempt":0}`,
 		`{"status":"publishing","attempt":1,"attempt_id":"wrong"}`,
@@ -65,7 +65,7 @@ func TestSchedulerAuthAndValidation(t *testing.T) {
 
 func TestDeliveryCreationIsAtomicAndUsesObservedRevision(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	b := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
@@ -124,7 +124,7 @@ func TestDeliveryCreationIsAtomicAndUsesObservedRevision(t *testing.T) {
 
 func TestDeliveryRetryReleasesQueueAndFencesOldAttempts(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	a, b := createTwoDeliveries(t, h)
 	first := attemptPatch("publishing", 1, firstAttemptID)
 
@@ -145,7 +145,7 @@ func TestDeliveryRetryReleasesQueueAndFencesOldAttempts(t *testing.T) {
 		t.Fatalf("replay changed the attempt: %+v", replay)
 	}
 	expectStatus(t, patchDelivery(h, a.ID, attemptPatch("publishing", 1, nextAttemptID)), 409)
-	recovered := listScheduler(t, schedulerHandler(db))
+	recovered := listScheduler(t, testHandler(db))
 	if len(recovered) != 2 || recovered[0].ID != a.ID || recovered[0].Status != "publishing" ||
 		recovered[0].AttemptID == nil || *recovered[0].AttemptID != firstAttemptID || recovered[1].ID != b.ID {
 		t.Fatalf("unexpected state after handler restart: %+v", recovered)
@@ -188,9 +188,80 @@ func TestDeliveryRetryReleasesQueueAndFencesOldAttempts(t *testing.T) {
 	}
 }
 
+func TestDeliveryReviewOnlyHoldsTheAffectedProject(t *testing.T) {
+	db, _ := testDB(t)
+	h := testHandler(db)
+	a, b := createTwoDeliveries(t, h)
+	start := attemptPatch("publishing", 1, firstAttemptID)
+	review := attemptPatch("review", 1, firstAttemptID)
+	readDelivery(t, patchDelivery(h, a.ID, start), 200)
+	expectStatus(t, patchDelivery(h, a.ID, review), 409)
+	expectStatus(t, postObservation(h, a.ProjectID, shaA, 1, shaB), 200)
+	build := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	expectStatus(t, succeedBuild(h, build.ID), 200)
+	var newer deliveryResponse
+	for _, d := range listScheduler(t, h) {
+		if d.BuildID == build.ID {
+			newer = d
+		}
+	}
+	if newer.ID == "" {
+		t.Fatal("missing next delivery")
+	}
+
+	expectStatus(t, patchDelivery(h, a.ID, attemptPatch("review", 1, nextAttemptID)), 409)
+	held := readDelivery(t, patchDelivery(h, a.ID, review), 200)
+	replayed := readDelivery(t, patchDelivery(h, a.ID, review), 200)
+	if held.Status != "review" || held.LastError == nil || held.PublishedAt != nil ||
+		held.Attempts != 1 || held.AttemptID == nil || *held.AttemptID != firstAttemptID ||
+		!replayed.UpdatedAt.Equal(held.UpdatedAt) {
+		t.Fatalf("lost ambiguous attempt: %+v", held)
+	}
+	h = testHandler(db)
+	if got := soleDelivery(t, h); got.ID != b.ID {
+		t.Fatalf("wrong project held: %+v", got)
+	}
+	expectStatus(t, patchDelivery(h, newer.ID, start), 409)
+	expectStatus(t, patchDelivery(h, a.ID, attemptPatch("publishing", 2, nextAttemptID)), 409)
+	readDelivery(t, patchDelivery(h, b.ID, start), 200)
+	success := attemptPatch("published", 1, firstAttemptID)
+	readDelivery(t, patchDelivery(h, b.ID, success), 200)
+
+	resp := request(h, "GET", deliveriesPath+"?status=review", schedulerTestToken, "")
+	expectStatus(t, resp, 200)
+	var reviews []deliveryResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &reviews); err != nil || len(reviews) != 1 ||
+		reviews[0].ID != a.ID || reviews[0].Status != "review" {
+		t.Fatalf("review missing after another publication: %s (%v)", resp.Body, err)
+	}
+	expectStatus(t, patchDelivery(h, a.ID, attemptPatch("published", 1, nextAttemptID)), 409)
+	confirmed := readDelivery(t, patchDelivery(h, a.ID, success), 200)
+	if confirmed.PublishedAt == nil || confirmed.LastError != nil || soleDelivery(t, h).ID != newer.ID {
+		t.Fatal("confirmed outcome did not release next delivery")
+	}
+	readDelivery(t, patchDelivery(h, newer.ID, start), 200)
+}
+
+func TestDeliveryReviewBlocksCleanupUntilResolved(t *testing.T) {
+	db, _ := testDB(t)
+	h := testHandler(db)
+	d := makePendingDelivery(t, h)
+	readDelivery(t, patchDelivery(h, d.ID, attemptPatch("publishing", 1, firstAttemptID)), 200)
+	expectStatus(t, deleteProject(h, projectID), 202)
+	readDelivery(t, patchDelivery(h, d.ID, attemptPatch("review", 1, firstAttemptID)), 200)
+	if len(listDeletions(t, h)) != 0 {
+		t.Fatal("cleanup started before resolving delivery")
+	}
+	expectStatus(t, confirmStep(h, projectID, "gitops"), 409)
+	readDelivery(t, patchDelivery(h, d.ID, attemptPatch("superseded", 1, firstAttemptID)), 200)
+	if len(listDeletions(t, h)) != 1 {
+		t.Fatal("review resolution did not release cleanup")
+	}
+}
+
 func TestConcurrentDeliveryStartsAndOutcomesAfterHeadChange(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	a, b := createTwoDeliveries(t, h)
 
 	// Give both deliveries the same timestamps to exercise the ID tie-breaker.
@@ -233,7 +304,7 @@ func TestConcurrentDeliveryStartsAndOutcomesAfterHeadChange(t *testing.T) {
 	}
 
 	expectStatus(t, postObservation(h, winner.ProjectID, shaA, 1, shaB), 200)
-	recovered := listScheduler(t, schedulerHandler(db))
+	recovered := listScheduler(t, testHandler(db))
 	if len(recovered) != 2 || recovered[0].ID != winner.ID || recovered[0].IsCurrent ||
 		recovered[0].Status != "publishing" || recovered[1].Attempts != 0 {
 		t.Fatalf("HEAD change hid or changed a publishing delivery: %+v", recovered)
@@ -276,7 +347,7 @@ func TestConcurrentDeliveryStartsAndOutcomesAfterHeadChange(t *testing.T) {
 
 func TestDeliveryStartRacesObservation(t *testing.T) {
 	db, _ := testDB(t)
-	h := schedulerHandler(db)
+	h := testHandler(db)
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
 	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
 	b := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
@@ -316,10 +387,6 @@ func TestDeliveryStartRacesObservation(t *testing.T) {
 	if len(listScheduler(t, h)) != 0 {
 		t.Fatal("obsolete delivery is still scheduled")
 	}
-}
-
-func schedulerHandler(db *sql.DB) http.Handler {
-	return engineapi.NewHandler(db, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, false)
 }
 
 func succeedBuild(h http.Handler, id string) *httptest.ResponseRecorder {

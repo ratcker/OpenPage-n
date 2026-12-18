@@ -1,10 +1,5 @@
-import {
-  authorizedRequest,
-  refreshSession,
-  request,
-} from './client.js';
+import { request } from './client.js';
 
-// Общий POST для сценариев авторизации
 function post(path, body) {
   return request(path, {
     method: 'POST',
@@ -23,14 +18,6 @@ export function register(data) {
 
 export function verifyEmail(email, code) {
   return post('/verify-email/', { email, code });
-}
-
-export function refresh() {
-  return refreshSession();
-}
-
-export function me() {
-  return authorizedRequest('/me/');
 }
 
 export function logout() {

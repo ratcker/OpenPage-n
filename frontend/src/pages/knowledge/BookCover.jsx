@@ -23,7 +23,6 @@ export default function BookCover({ book, eager = false }) {
       aria-label={`Обложка книги «${book.title}» отсутствует`}
     >
       <span>{book.format.toUpperCase()}</span>
-      <i />
     </div>
   );
 }

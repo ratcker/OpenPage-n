@@ -9,6 +9,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Основные настройки
 DEBUG = os.environ.get("DJANGO_DEBUG", "True") == "True"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
+if DEBUG and not SECRET_KEY and os.environ.get("DJANGO_DEV_SECRET_KEY_FILE"):
+    SECRET_KEY = Path(os.environ["DJANGO_DEV_SECRET_KEY_FILE"]).read_text().strip()
 if not SECRET_KEY:
     if not DEBUG:
         raise ImproperlyConfigured(
@@ -77,7 +79,7 @@ if DATABASE_ENGINE == "sqlite3":
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
+            "NAME": Path(os.environ.get("DJANGO_SQLITE_PATH", BASE_DIR / "db.sqlite3")),
         }
     }
 elif DATABASE_ENGINE == "postgresql":
@@ -108,7 +110,7 @@ if not DEBUG:
     }
 
 # Локальное хранилище файлов приложений
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = Path(os.environ.get("DJANGO_MEDIA_ROOT", BASE_DIR / "media"))
 
 # S3-compatible storage используется при заданном внутреннем endpoint.
 S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")

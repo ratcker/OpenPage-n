@@ -1,6 +1,8 @@
 FROM golang:1.22.12-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+RUN go mod download
+COPY internal/ ./internal/
 COPY manifest-generator/ ./manifest-generator/
 COPY gitops-writer/ ./gitops-writer/
 COPY deploy-scheduler/ ./deploy-scheduler/

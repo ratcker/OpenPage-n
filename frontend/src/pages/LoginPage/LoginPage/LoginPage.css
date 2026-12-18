@@ -32,7 +32,7 @@
 
 .login-error {
   margin: 0;
-  color: #e8a3aa;
+  color: var(--error);
   font-size: 0.8rem;
   line-height: 1.5;
 }

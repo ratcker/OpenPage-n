@@ -21,6 +21,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check environment contract and Compose
+        run: |
+          ./infrastructure/scripts/check-env contract
+          python3 -B -m unittest discover -s infrastructure/scripts
+
       - name: Detect changed components
         id: filter
         uses: dorny/paths-filter@v3
@@ -37,6 +42,7 @@ jobs:
               - ".github/workflows/ci.yml"
             engine-api:
               - "engine/engine-api/**"
+              - "engine/internal/**"
               - "engine/migrations/**"
               - "engine/go.mod"
               - "engine/go.sum"
@@ -44,18 +50,21 @@ jobs:
               - ".github/workflows/ci.yml"
             source-watcher:
               - "engine/source-watcher/**"
+              - "engine/internal/**"
               - "engine/go.mod"
               - "engine/go.sum"
               - "engine/.dockerignore"
               - ".github/workflows/ci.yml"
             ci-adapter:
               - "engine/ci-adapter/**"
+              - "engine/internal/**"
               - "engine/go.mod"
               - "engine/go.sum"
               - "engine/.dockerignore"
               - ".github/workflows/ci.yml"
             deploy-scheduler:
               - "engine/deploy-scheduler/**"
+              - "engine/internal/**"
               - "engine/manifest-generator/**"
               - "engine/gitops-writer/**"
               - "engine/charts/openpage-app/**"

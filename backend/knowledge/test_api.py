@@ -227,6 +227,22 @@ class BookCatalogAPITests(KnowledgeAPITestCase):
             self.assertNotIn("email", item)
         self.assertNotIn(str(private_book.id), result_ids)
 
+    def test_catalog_reuses_storage_for_all_covers_on_a_page(self):
+        for index in range(3):
+            book = self.create_model_book()
+            book.cover_key = f"covers/{index}.jpg"
+            book.save(update_fields=["cover_key"])
+
+        storage = StubContentStorage()
+        with patch(
+            "knowledge.serializers.get_knowledge_storage", return_value=storage
+        ) as factory:
+            response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        factory.assert_called_once_with()
+        self.assertEqual(len(storage.calls), 3)
+
     def test_catalog_is_paginated_and_has_stable_newest_first_order(self):
         for number in range(21):
             self.create_model_book(title=f"Книга {number:02d}")

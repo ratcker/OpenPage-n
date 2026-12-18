@@ -80,6 +80,7 @@ func TestInvalidInput(t *testing.T) {
 		"https://user:secret@example.com/project.git",
 		"https://example.com:8443/project.git",
 		"https://example.com/project.git?option=value",
+		"https://example.com/project.git?",
 		"https://example.com/project.git#fragment",
 		"https://example.com/repo.git\n--upload-pack=bad",
 		"https://localhost/project.git",

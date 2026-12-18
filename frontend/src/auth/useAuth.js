@@ -2,7 +2,6 @@ import { createContext, useContext } from 'react';
 
 export const AuthContext = createContext(null);
 
-// Доступ к текущей сессии
 export default function useAuth() {
   const auth = useContext(AuthContext);
 

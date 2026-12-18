@@ -1,37 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { getKnowledgeLibrary } from '../../../api/knowledge.js';
 import SiteLayout from '../../../components/SiteLayout.jsx';
-import BookCollection, {
-  initialBookCollectionState,
-  loadedBookCollection,
-} from '../BookCollection/BookCollection.jsx';
+import BookCollection from '../BookCollection/BookCollection.jsx';
 import BookLibraryRemoveDialog from '../BookLibraryRemoveDialog.jsx';
+import useCollection from '../useCollection.js';
 
 export default function LibraryPage() {
   const [page, setPage] = useState(1);
-  const [state, setState] = useState(initialBookCollectionState);
+  const { state, setState } = useCollection(getKnowledgeLibrary, page);
   const [removingBook, setRemovingBook] = useState(null);
-
-  useEffect(() => {
-    let isActive = true;
-    setState(initialBookCollectionState);
-
-    getKnowledgeLibrary(page)
-      .then((data) => {
-        if (isActive) setState(loadedBookCollection(data));
-      })
-      .catch(() => {
-        if (isActive) {
-          setState({ ...initialBookCollectionState, status: 'error' });
-        }
-      });
-
-    return () => {
-      isActive = false;
-    };
-  }, [page]);
 
   function handleRemoved(bookId) {
     setRemovingBook(null);
@@ -63,9 +42,8 @@ export default function LibraryPage() {
           </header>
           <BookCollection
             id="library-title"
-            kicker="Библиотека"
             title="Сохранённые книги"
-            description={state.status === 'success' ? `${state.count} книг` : ''}
+            action={state.status === 'success' && <span className="visually-hidden">{state.count} книг</span>}
             state={state}
             page={page}
             emptyTitle="В вашей библиотеке пока нет книг."

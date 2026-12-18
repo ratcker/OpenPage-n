@@ -7,17 +7,10 @@ import {
 } from '../../../api/knowledge.js';
 import useAuth from '../../../auth/useAuth.js';
 import SiteLayout from '../../../components/SiteLayout.jsx';
+import ArticleMeta from '../ArticleMeta.jsx';
 import MarkdownContent from '../MarkdownContent/MarkdownContent.jsx';
 
 const initialState = { status: 'loading', article: null };
-
-function formatDate(value) {
-  return new Intl.DateTimeFormat('ru-RU', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(new Date(value));
-}
 
 export default function ArticlePage() {
   const { id } = useParams();
@@ -33,7 +26,6 @@ export default function ArticlePage() {
     let isActive = true;
     setState(initialState);
 
-    // Авторизованный detail нужен для private-статей и backend can_edit.
     getKnowledgeArticle(id, authStatus === 'authenticated')
       .then((article) => {
         if (isActive) setState({ status: 'success', article });
@@ -99,20 +91,7 @@ export default function ArticlePage() {
     content = (
       <article className="article-reading-shell">
         <header className="article-reading-header">
-          <div className="article-reading-meta">
-            {article.author?.id ? (
-              <Link to={`/knowledge/authors/${article.author.id}`}>
-                {article.author.avatar_url && (
-                  <img src={article.author.avatar_url} alt="" />
-                )}
-                {article.author.display_name}
-              </Link>
-            ) : (
-              <span>{article.author?.display_name || 'Автор не указан'}</span>
-            )}
-            <time>{formatDate(article.created_at)}</time>
-            {article.visibility === 'private' && <span>Приватная</span>}
-          </div>
+          <ArticleMeta article={article} />
           <h1>{article.title}</h1>
 
           {article.can_edit === true && (
