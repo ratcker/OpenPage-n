@@ -10,6 +10,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from .validators import DNS_LABEL, SOURCE_SHA, normalize_subdomain
 
+REQUEST_TIMEOUT = 10
 MAX_RESPONSE_BYTES = 128 * 1024
 BUILD_STATUSES = ("pending", "running", "succeeded", "failed", "superseded")
 DELETION_STATUSES = ("active", "deleting", "deleted")
@@ -111,7 +112,9 @@ def _request(method, path, statuses, body=None):
     if body is not None:
         headers["Content-Type"] = "application/json"
     try:
-        with closing(connection(url.hostname, url.port, timeout=10)) as http:
+        with closing(
+            connection(url.hostname, url.port, timeout=REQUEST_TIMEOUT)
+        ) as http:
             http.request(
                 method,
                 url.path.rstrip("/") + path,

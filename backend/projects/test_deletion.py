@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Barrier
 from unittest.mock import call, patch
 from uuid import uuid4
@@ -17,6 +18,7 @@ from django.test import (
     skipUnlessDBFeature,
 )
 from django.urls import reverse
+from django.utils import timezone
 
 from .engine_api import (
     EngineAPIError,
@@ -379,6 +381,72 @@ class ReconcileDeletionTests(TransactionTestCase):
         return Client().post(
             self.url, headers={"Authorization": "Bearer scheduler-token"}
         )
+
+    @patch("projects.services.purge_project")
+    @patch("projects.services.get_project_deletion")
+    @patch("projects.services.delete_project", side_effect=EngineAPIError("Таймаут"))
+    def test_scheduler_recovers_after_both_responses_are_lost(
+        self, delete, deletion, purge
+    ):
+        project = self.project
+        project.deletion_status, project.enabled = "active", True
+        project.save()
+        deletion.side_effect = [
+            EngineAPIError("Недоступно"),
+            EngineNotFound("HTTP 404"),
+            "deleting",
+            "deleted",
+        ]
+        with self.assertRaises(EngineAPIError):
+            request_project_deletion(project)
+
+        self.assertEqual(self.reconcile().status_code, 503)
+        project.refresh_from_db()
+        self.assertTrue(project.enabled)
+        self.assertEqual(project.deletion_status, "active")
+        self.assertIsNotNone(project.deletion_requested_at)
+        self.assertEqual(self.reconcile().status_code, 200)
+        project.refresh_from_db()
+        self.assertFalse(project.enabled)
+        self.assertEqual(project.deletion_status, "deleting")
+        self.assertIsNone(project.deletion_requested_at)
+        purge.assert_not_called()
+
+        self.assertEqual(self.reconcile().status_code, 200)
+        self.assertFalse(Project.objects.exists())
+        self.assertEqual(self.reconcile().status_code, 200)
+        delete.assert_called_once_with(project.pk)
+        purge.assert_called_once_with(project.pk)
+
+    @patch("projects.services.purge_project")
+    @patch("projects.services.get_project_deletion", return_value="active")
+    @patch("projects.services.delete_project", side_effect=RuntimeError("Перезапуск"))
+    def test_scheduler_checks_interrupted_request_until_engine_confirms_active(
+        self, delete, deletion, purge
+    ):
+        project = self.project
+        project.deletion_status, project.enabled = "active", True
+        project.save()
+        now = timezone.now()
+        with patch("projects.services.timezone.now", return_value=now):
+            with self.assertRaises(RuntimeError):
+                request_project_deletion(project)
+            self.assertEqual(self.reconcile().status_code, 200)
+        project.refresh_from_db()
+        self.assertEqual(project.deletion_requested_at, now)
+
+        with patch(
+            "projects.services.timezone.now", return_value=now + timedelta(minutes=1)
+        ):
+            self.assertEqual(self.reconcile().status_code, 200)
+            self.assertEqual(self.reconcile().status_code, 200)
+        project.refresh_from_db()
+        self.assertIsNone(project.deletion_requested_at)
+        self.assertEqual(project.deletion_status, "active")
+        self.assertTrue(project.enabled)
+        self.assertEqual(deletion.call_count, 2)
+        delete.assert_called_once_with(project.pk)
+        purge.assert_not_called()
 
     @patch("projects.services.get_project_deletion")
     @patch("projects.services.purge_project")

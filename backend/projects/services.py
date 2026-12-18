@@ -1,11 +1,14 @@
 import secrets
+from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from .engine_api import (
+    REQUEST_TIMEOUT,
     EngineAPIError,
     EngineNotFound,
     EngineRegistrationError,
@@ -98,6 +101,10 @@ def mark_registration_failed(project_id):
 def request_project_deletion(project):
     if project.deletion_status == Project.DeletionStatus.DELETED:
         return refresh_project_deletion(project)
+    # Запрос может дойти до Engine, даже если Django не получит ни одного ответа.
+    Project.objects.filter(
+        pk=project.pk, deletion_status=Project.DeletionStatus.ACTIVE
+    ).update(deletion_requested_at=timezone.now())
     try:
         status = delete_project(project.pk)
     except EngineAPIError:
@@ -146,7 +153,10 @@ def _save_project_deletion(project, status):
         # До подтверждения purge проект занимает слот, даже если Engine уже
         # завершил очистку. Сбой между двумя БД оставляет задание для повтора.
         row.filter(deletion_status=states.ACTIVE).update(
-            deletion_status=states.DELETING, enabled=False, updated_at=timezone.now()
+            deletion_status=states.DELETING,
+            deletion_requested_at=None,
+            enabled=False,
+            updated_at=timezone.now(),
         )
         project.build_status = None
     try:
@@ -166,11 +176,10 @@ def _save_project_deletion(project, status):
 def reconcile_project_deletion():
     # Один проект за проход. Незавершённая очистка или недоступный Engine
     # не должны задерживать остальные проекты в очереди.
+    states = Project.DeletionStatus
     pending = Project.objects.filter(
-        deletion_status__in=(
-            Project.DeletionStatus.DELETING,
-            Project.DeletionStatus.DELETED,
-        )
+        Q(deletion_status__in=(states.DELETING, states.DELETED))
+        | Q(deletion_requested_at__isnull=False)
     )
     project = (
         pending.only("pk", "deletion_status", "enabled")
@@ -178,5 +187,13 @@ def reconcile_project_deletion():
         .first()
     )
     if project is not None:
-        pending.filter(pk=project.pk).update(updated_at=timezone.now())
-        refresh_project_deletion(project)
+        now = timezone.now()
+        pending.filter(pk=project.pk).update(updated_at=now)
+        status = refresh_project_deletion(project)
+        # Ранний active может опередить DELETE. Не снимаем и более новый запрос.
+        if status == states.ACTIVE:
+            pending.filter(
+                pk=project.pk,
+                deletion_status=states.ACTIVE,
+                deletion_requested_at__lte=now - timedelta(seconds=REQUEST_TIMEOUT),
+            ).update(deletion_requested_at=None)

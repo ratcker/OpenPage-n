@@ -11,7 +11,7 @@ tags:
   - name: Наблюдения за исходниками
     description: Получение активных проектов и отправка наблюдений за веткой.
   - name: Сборки
-    description: Получение заданий и запись результатов CI.
+    description: История и повторный запуск сборок, получение заданий и запись результатов CI.
   - name: Доставки
     description: Очередь публикации манифестов в GitOps.
   - name: Удаление проектов
@@ -187,6 +187,83 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+  /internal/v1/projects/{id}/builds:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      tags: [Сборки]
+      operationId: getProjectBuildHistory
+      summary: Получить историю сборок проекта
+      description: >
+        Возвращает до 12 сборок от новых к старым по ревизии исходников и номеру
+        сборки. Для повторного запуска используйте observed_revision, config_revision
+        и last_build_id из корня ответа. Снимки конфигурации и секреты не выдаются.
+      security:
+        - PlatformBearer: []
+      responses:
+        '200':
+          description: Текущее состояние проекта и последние сборки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectBuildHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+          description: Проект не найден, удаляется или удалён.
+        '500':
+          $ref: '#/components/responses/DatabaseError'
+        '503':
+          $ref: '#/components/responses/DatabaseTimeout'
+    post:
+      tags: [Сборки]
+      operationId: rebuildProject
+      summary: Поставить в очередь сборку текущей ревизии проекта
+      description: >
+        Сначала получите историю сборок. Передайте ревизии и идентификатор последней
+        сборки для текущего наблюдения HEAD. Если сборок для него ещё нет, укажите
+        last_build_id равным null. Engine использует текущую конфигурацию и отменяет
+        ожидающие доставки для того же наблюдения. При конфликте обновите историю.
+      security:
+        - PlatformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectRebuild'
+            example:
+              observed_revision: 3
+              config_revision: 1
+              last_build_id: 932666bb-8777-45dc-908a-d891d74a7c7c
+      responses:
+        '202':
+          description: Сборка поставлена в очередь. Возвращается её UUID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    $ref: '#/components/schemas/UUID'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: >
+            Проект отсутствует, отключён или удаляется, нет конфигурации или наблюдения HEAD,
+            изменились ревизии или последняя сборка, текущая сборка в очереди или выполняется,
+            либо есть доставка в состоянии publishing или review.
         '500':
           $ref: '#/components/responses/DatabaseError'
         '503':
@@ -915,6 +992,104 @@ components:
           type: [integer, 'null']
           minimum: 1
           maximum: 65535
+    LastBuildID:
+      description: UUID последней сборки текущего наблюдения HEAD или null, если её ещё нет.
+      anyOf:
+        - $ref: '#/components/schemas/UUID'
+        - type: 'null'
+    ProjectRebuild:
+      type: object
+      additionalProperties: false
+      required: [observed_revision, config_revision]
+      properties:
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+          minimum: 1
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+          minimum: 1
+        last_build_id:
+          $ref: '#/components/schemas/LastBuildID'
+    ProjectBuildHistory:
+      type: object
+      additionalProperties: false
+      required: [id, observed_revision, config_revision, sha, enabled, last_build_id, builds]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectID'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        sha:
+          $ref: '#/components/schemas/NullableSHA'
+        enabled:
+          type: boolean
+        last_build_id:
+          $ref: '#/components/schemas/LastBuildID'
+        builds:
+          type: array
+          maxItems: 12
+          items:
+            $ref: '#/components/schemas/BuildHistoryEntry'
+    BuildHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, status, sequence, attempt, config_revision, sha, observed_revision, created_at, ready_at, failed_service, failure_kind, diagnostics]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        status:
+          enum: [pending, running, succeeded, failed, superseded]
+        sequence:
+          type: integer
+          minimum: 1
+          description: Порядковый номер сборки в рамках одного наблюдения HEAD.
+        attempt:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: Номер попытки с учётом автоматических повторов. Ручной запуск начинает с 1.
+        config_revision:
+          $ref: '#/components/schemas/Revision'
+        sha:
+          $ref: '#/components/schemas/SHA'
+        observed_revision:
+          $ref: '#/components/schemas/Revision'
+        created_at:
+          type: string
+          format: date-time
+        ready_at:
+          type: string
+          format: date-time
+        failed_service:
+          enum: [frontend, backend, null]
+        failure_kind:
+          enum: [transient, permanent, unknown, null]
+        diagnostics:
+          type: object
+          description: Шаги по сервисам. Через семь дней после обновления сборки возвращается пустой объект.
+          propertyNames:
+            enum: [frontend, backend]
+          additionalProperties:
+            type: array
+            maxItems: 8
+            items:
+              type: object
+              required: [stage, reason]
+              properties:
+                stage:
+                  enum: [checkout, build, scan, publish, pipeline]
+                reason:
+                  type: string
+                exit_code:
+                  type: integer
+                  format: int64
+                events:
+                  type: array
+                  maxItems: 8
+                  items:
+                    type: string
     ClaimedBuild:
       type: object
       additionalProperties: false

@@ -79,6 +79,7 @@ class Project(models.Model):
         choices=DeletionStatus.choices,
         default=DeletionStatus.ACTIVE,
     )
+    deletion_requested_at = models.DateTimeField(null=True, editable=False)
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -49,3 +49,38 @@ func TestSwaggerRoutes(t *testing.T) {
 
 	expectStatus(t, request(enabled, http.MethodGet, listPath, "", ""), http.StatusUnauthorized)
 }
+
+func TestSwaggerProjectBuilds(t *testing.T) {
+	h := engineapi.NewHandler(nil, platformTestToken, watcherTestToken, ciTestToken, schedulerTestToken, true)
+	resp := request(h, http.MethodGet, "/docs/openapi.yaml", "", "")
+	expectStatus(t, resp, http.StatusOK)
+	type operation struct {
+		ID        string `yaml:"operationId"`
+		Security  []map[string][]string
+		Responses map[string]yaml.Node
+	}
+	var doc struct {
+		Paths map[string]struct{ Get, Post operation }
+	}
+	if err := yaml.Unmarshal(resp.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	path := doc.Paths[createPath+"/{id}/builds"]
+	for _, tc := range []struct {
+		op    operation
+		id    string
+		codes []string
+	}{
+		{path.Get, "getProjectBuildHistory", []string{"200", "404"}},
+		{path.Post, "rebuildProject", []string{"202", "409"}},
+	} {
+		if tc.op.ID != tc.id || len(tc.op.Security) != 1 || tc.op.Security[0]["PlatformBearer"] == nil {
+			t.Errorf("missing operation or platform authorization for %s", tc.id)
+		}
+		for _, code := range tc.codes {
+			if _, ok := tc.op.Responses[code]; !ok {
+				t.Errorf("%s missing HTTP %s", tc.id, code)
+			}
+		}
+	}
+}
