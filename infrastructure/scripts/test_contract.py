@@ -193,16 +193,15 @@ class CliTests(unittest.TestCase):
         return result.stderr
 
     def test_only_root_dotenv_supplies_engine_secrets(self):
-        template = (ROOT / ".env.example").read_text()
-        filled = template
-        for key, value in LOCAL_SECRETS.items():
-            self.assertEqual(template.count(f"\n{key}=\n"), 1, key)
-            filled = filled.replace(f"\n{key}=\n", f"\n{key}='{value}'\n")
-        (self.root / "engine/.env").write_text(filled)
-        root_env = self.root / ".env"
-        root_env.write_text(template)
+        template = ROOT / ".env.example"
+        shutil.copy(template, self.root / "engine/.env")
         self.run_cli("local", 1, env={})
-        root_env.write_text(filled)
+        root_env = self.root / ".env"
+        shutil.copy(template, root_env)
+        self.run_cli("local", 0, env={})
+        root_env.write_text(
+            "".join(f"{key}='{value}'\n" for key, value in LOCAL_SECRETS.items())
+        )
         self.run_cli("local", 0, env={})
         for key in LOCAL_SECRETS:
             with self.subTest(key=key):

@@ -315,7 +315,7 @@ describe('Создание проекта', () => {
     });
     finish(jsonResponse(project, 201));
     expect(await screen.findByRole('heading', { name: 'Мои проекты' })).toBeInTheDocument();
-    expect(screen.getByText('Проект зарегистрирован.')).toBeInTheDocument();
+    expect(await screen.findByText('Проект зарегистрирован.')).toBeInTheDocument();
     expect(storage).not.toHaveBeenCalled();
   });
 
