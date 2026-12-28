@@ -60,14 +60,18 @@ class BookUploadAPITests(KnowledgeAPITestCase):
         return data
 
     def test_author_can_upload_epub(self):
-        response = self.client.post(
-            self.url,
-            self.upload_data(),
-            format="multipart",
-        )
+        with self.assertLogs("knowledge.views", level="INFO") as logs:
+            response = self.client.post(
+                self.url,
+                self.upload_data(),
+                format="multipart",
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         book = Book.objects.get()
+        self.assertEqual(logs.records[0].msg, "book.uploaded")
+        self.assertEqual(logs.records[0].book_id, book.pk)
+        self.assertNotIn(book.title, logs.output[0])
         self.assertEqual(book.status, Book.Status.READY)
         self.assertEqual(response.data["id"], str(book.id))
         self.assertNotIn("storage_key", response.data)

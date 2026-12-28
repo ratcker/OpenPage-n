@@ -54,6 +54,20 @@ class ProjectBuildTests(APITestCase):
         call.assert_not_called()
 
     @patch("projects.engine_api._request")
+    def test_build_event_identifies_project_without_engine_response(self, call):
+        call.return_value = (
+            202,
+            {"id": str(self.project.pk), "detail": "private-response"},
+        )
+        with self.assertLogs("projects.views", level="INFO") as logs:
+            response = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(response.status_code, 202)
+        (event,) = logs.records
+        self.assertEqual(event.msg, "project.build_queued")
+        self.assertEqual(event.project_id, self.project.pk)
+        self.assertNotIn("private-response", logs.output[0])
+
+    @patch("projects.engine_api._request")
     def test_history_and_revision_check(self, call):
         call.return_value = (
             200,

@@ -11,12 +11,14 @@ from accounts.models import User
 
 
 class AuthenticationTests(APITestCase):
-    def setUp(self):
-        self.password = "StrongTestPassword123!"
-        self.user = User.objects.create_user(
+    password = "StrongTestPassword123!"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
             email="email@example.com",
             name="Тестовый пользователь",
-            password=self.password,
+            password=cls.password,
         )
 
     def login(self, password=None):

@@ -1,19 +1,16 @@
 import uuid
 from datetime import timedelta
 from io import StringIO
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APIRequestFactory, APITestCase
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework.test import APIRequestFactory
 
 from accounts.models import User
 from knowledge.article_serializers import ArticleImageSerializer
@@ -26,31 +23,15 @@ from knowledge.models import (
 )
 from knowledge.storage import LocalKnowledgeStorage, article_image_storage_key
 
+from .base import KnowledgeAPITestCase
+
 PNG = b"\x89PNG\r\n\x1a\narticle-image"
 
 
-class ArticleAPITestCase(APITestCase):
+@override_settings(KNOWLEDGE_ARTICLE_UPLOAD_TTL_SECONDS=86400)
+class ArticleAPITestCase(KnowledgeAPITestCase):
     def setUp(self):
-        self.media_directory = TemporaryDirectory()
-        self.addCleanup(self.media_directory.cleanup)
-        self.media_root = Path(self.media_directory.name)
-        self.media_override = override_settings(
-            MEDIA_ROOT=self.media_root,
-            KNOWLEDGE_ARTICLE_UPLOAD_TTL_SECONDS=86400,
-        )
-        self.media_override.enable()
-        self.addCleanup(self.media_override.disable)
-
-        self.user = User.objects.create_user(
-            email="author@example.com",
-            name="Автор",
-            password="test-password",
-        )
-        self.other_user = User.objects.create_user(
-            email="other@example.com",
-            name="Другой автор",
-            password="test-password",
-        )
+        super().setUp()
         self.profile = KnowledgeProfile.objects.create(
             user=self.user,
             display_name="Автор статей",
@@ -59,10 +40,6 @@ class ArticleAPITestCase(APITestCase):
             user=self.other_user,
             display_name="Другой автор",
         )
-
-    def authenticate(self, user=None):
-        token = RefreshToken.for_user(user or self.user).access_token
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
     def create_article(
         self,
@@ -134,19 +111,23 @@ class ArticleCatalogAPITests(ArticleAPITestCase):
         upload_session = ArticleImageUploadSession.objects.create(user=self.user)
         self.authenticate()
 
-        response = self.client.post(
-            self.url,
-            {
-                "title": "  Первая статья  ",
-                "body": "# Заголовок\n\n![Схема](/image)",
-                "visibility": Article.Visibility.PRIVATE,
-                "upload_session_id": str(upload_session.id),
-            },
-            format="json",
-        )
+        with self.assertLogs("knowledge.article_views", level="INFO") as logs:
+            response = self.client.post(
+                self.url,
+                {
+                    "title": "  Первая статья  ",
+                    "body": "# Заголовок\n\n![Схема](/image)",
+                    "visibility": Article.Visibility.PRIVATE,
+                    "upload_session_id": str(upload_session.id),
+                },
+                format="json",
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         article = Article.objects.get()
+        self.assertEqual(logs.records[0].msg, "article.created")
+        self.assertEqual(logs.records[0].article_id, article.pk)
+        self.assertNotIn(article.body, logs.output[0])
         self.assertEqual(article.title, "Первая статья")
         self.assertEqual(article.body, "# Заголовок\n\n![Схема](/image)")
         self.assertEqual(article.created_by, self.user)
@@ -629,6 +610,38 @@ class PublicAuthorArticlesAPITests(ArticleAPITestCase):
 
 
 class ArticleUploadCleanupTests(ArticleAPITestCase):
+    def test_failed_session_does_not_block_others_and_can_be_retried(self):
+        storage = LocalKnowledgeStorage()
+        older = ArticleImageUploadSession.objects.create(user=self.user)
+        newer = ArticleImageUploadSession.objects.create(user=self.user)
+        removed, _ = self.create_stored_image(session=older, storage=storage)
+        stored, _ = self.create_stored_image(session=newer, storage=storage)
+        storage.delete(removed.storage_key)
+        for days, session in ((3, older), (2, newer)):
+            ArticleImageUploadSession.objects.filter(pk=session.pk).update(
+                created_at=timezone.now() - timedelta(days=days)
+            )
+
+        with (
+            patch(
+                "knowledge.management.commands.cleanup_article_uploads.get_knowledge_storage",
+                return_value=storage,
+            ),
+            patch.object(
+                storage, "delete", side_effect=[OSError("offline"), FileNotFoundError()]
+            ),
+            self.assertLogs(
+                "knowledge.management.commands.cleanup_article_uploads", "ERROR"
+            ),
+            self.assertRaises(CommandError),
+        ):
+            call_command("cleanup_article_uploads")
+        self.assertEqual(ArticleImageUploadSession.objects.get(), newer)
+        self.assertTrue(storage.exists(stored.storage_key))
+        call_command("cleanup_article_uploads", stdout=StringIO())
+        self.assertFalse(storage.exists(stored.storage_key))
+        self.assertFalse(ArticleImageUploadSession.objects.exists())
+
     def test_command_deletes_only_expired_abandoned_sessions(self):
         storage = LocalKnowledgeStorage()
         expired = ArticleImageUploadSession.objects.create(user=self.user)

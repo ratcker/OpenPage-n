@@ -12,25 +12,19 @@ from knowledge.storage import book_storage_key
 
 
 class KnowledgeAPITestCase(APITestCase):
-    def setUp(self):
-        self.media_directory = TemporaryDirectory()
-        self.addCleanup(self.media_directory.cleanup)
-        self.media_override = override_settings(
-            MEDIA_ROOT=Path(self.media_directory.name)
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email="author@example.com", name="Автор", password="test-password"
         )
-        self.media_override.enable()
-        self.addCleanup(self.media_override.disable)
+        cls.other_user = User.objects.create_user(
+            email="other@example.com", name="Другой автор", password="test-password"
+        )
 
-        self.user = User.objects.create_user(
-            email="reader@example.com",
-            name="Читатель",
-            password="test-password",
-        )
-        self.other_user = User.objects.create_user(
-            email="other@example.com",
-            name="Другой читатель",
-            password="test-password",
-        )
+    def setUp(self):
+        # Django откатывает изменения в БД, а файлы каждого теста изолируем отдельно.
+        self.media_root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(MEDIA_ROOT=self.media_root))
 
     def authenticate(self, user=None):
         user = user or self.user

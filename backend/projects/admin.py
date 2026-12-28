@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib import admin, messages
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -24,6 +26,8 @@ from .services import (
     retry_registration,
 )
 from .validators import is_sealed_secret
+
+logger = logging.getLogger(__name__)
 
 BUILD_LABELS = {
     None: "Нет сборки для текущей ревизии",
@@ -118,6 +122,9 @@ class ProjectAdmin(admin.ModelAdmin):
                 "state_missing": True,
             }
         except EngineAPIError:
+            logger.warning(
+                "project.state_unavailable", extra={"project_id": project.pk}
+            )
             return {"show_deployment": True, "deployment_state": None}
 
         approved = DeploymentApproval.objects.filter(
@@ -147,6 +154,9 @@ class ProjectAdmin(admin.ModelAdmin):
         try:
             return get_project_deletion(project.pk) == Project.DeletionStatus.DELETED
         except EngineAPIError:
+            logger.warning(
+                "project.deletion_state_unavailable", extra={"project_id": project.pk}
+            )
             return False
 
     def render_change_form(
@@ -182,6 +192,9 @@ class ProjectAdmin(admin.ModelAdmin):
                 request, "Повторно откройте страницу проекта.", messages.ERROR
             )
         except EngineAPIError:
+            logger.warning(
+                "project.approval_unavailable", extra={"project_id": project.pk}
+            )
             self.message_user(
                 request, "Состояние проекта в Engine недоступно.", messages.ERROR
             )
@@ -196,12 +209,17 @@ class ProjectAdmin(admin.ModelAdmin):
                     messages.ERROR,
                 )
             else:
-                DeploymentApproval.objects.get_or_create(
+                _, created = DeploymentApproval.objects.get_or_create(
                     project=project,
                     source_sha=state["source_sha"],
                     config_revision=state["config_revision"],
                     defaults={"approved_by": request.user},
                 )
+                if created:
+                    logger.info(
+                        "project.deployment_approved",
+                        extra={"project_id": project.pk, "user_id": request.user.pk},
+                    )
                 self.message_user(request, "Развёртывание разрешено.", messages.SUCCESS)
         return redirect(change_page, project.pk)
 
@@ -284,6 +302,9 @@ class ProjectAdmin(admin.ModelAdmin):
         try:
             status = operation(project)
         except EngineAPIError as error:
+            logger.warning(
+                "project.deletion_action_failed", extra={"project_id": project.pk}
+            )
             self.message_user(
                 request,
                 f"Engine не подтвердил удаление. Обновите состояние или повторите запрос. {error}",

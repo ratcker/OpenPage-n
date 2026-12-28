@@ -7,7 +7,7 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
 from .covers import MAX_IMAGE_BYTES, detect_image_type
 
@@ -36,9 +36,12 @@ def _local_name(tag):
     return tag.rsplit("}", 1)[-1]
 
 
-def _text(element):
-    value = "".join(element.itertext()).strip()
-    return value or None
+def _metadata_text(metadata, name):
+    # Префикс пространства имён зависит от программы, которая собрала книгу.
+    element = metadata.find(f"{{*}}{name}")
+    if element is None:
+        return None
+    return "".join(element.itertext()).strip() or None
 
 
 def _safe_xml(content):
@@ -95,44 +98,92 @@ def _publication_year(value):
     return None
 
 
+def _validate_archive(archive):
+    entries = archive.infolist()
+    if len(entries) > MAX_EPUB_ENTRIES:
+        raise InvalidEpubError("EPUB содержит слишком много файлов.")
+    if sum(entry.file_size for entry in entries) > MAX_EPUB_UNCOMPRESSED_BYTES:
+        raise InvalidEpubError("Распакованный EPUB слишком велик.")
+    names = set()
+    for entry in entries:
+        path = PurePosixPath(entry.filename)
+        if (
+            not entry.filename
+            or "\\" in entry.filename
+            or path.is_absolute()
+            or ".." in path.parts
+            or entry.filename in names
+        ):
+            raise InvalidEpubError("EPUB содержит небезопасный путь.")
+        names.add(entry.filename)
+
+    if (
+        not entries
+        or entries[0].filename != "mimetype"
+        or entries[0].compress_type != ZIP_STORED
+        or _read_entry(archive, "mimetype", 20) != b"application/epub+zip"
+    ):
+        raise InvalidEpubError("Файл не является корректным пакетом EPUB.")
+    if archive.testzip() is not None:
+        raise InvalidEpubError("EPUB содержит повреждённые данные.")
+
+
+def _read_package(archive):
+    container = _safe_xml(_read_entry(archive, "META-INF/container.xml", MAX_XML_BYTES))
+    if _local_name(container.tag) != "container":
+        raise InvalidEpubError("EPUB содержит некорректный container.xml.")
+    rootfile = container.find(".//{*}rootfile")
+    path = rootfile.get("full-path", "").strip() if rootfile is not None else ""
+    opf_path = _safe_archive_path("", path)
+    if not opf_path:
+        raise InvalidEpubError("EPUB не содержит корректный package document.")
+
+    package = _safe_xml(_read_entry(archive, opf_path, MAX_XML_BYTES))
+    if _local_name(package.tag) != "package":
+        raise InvalidEpubError("EPUB содержит некорректный package document.")
+    metadata = package.find("{*}metadata")
+    manifest = package.find("{*}manifest")
+    if metadata is None or manifest is None:
+        raise InvalidEpubError("EPUB не содержит metadata или manifest.")
+    return opf_path, metadata, manifest
+
+
 def _find_cover_item(metadata, manifest):
-    # Сначала ищем явную ссылку или метку обложки, затем пробуем найти её по имени.
-    cover_id = None
-    for element in metadata:
-        if _local_name(element.tag) == "meta" and element.get("name") == "cover":
-            cover_id = element.get("content")
-            break
-
-    items = [element for element in manifest if _local_name(element.tag) == "item"]
+    # В EPUB 2 обложка указана по идентификатору, в EPUB 3 — по свойству элемента.
+    tag = metadata.find("{*}meta[@name='cover']")
+    cover_id = tag.get("content") if tag is not None else None
+    items = manifest.findall("{*}item")
     if cover_id:
-        item = next((item for item in items if item.get("id") == cover_id), None)
-        if item is not None:
+        for item in items:
+            if item.get("id") == cover_id:
+                return item
+    for item in items:
+        if "cover-image" in item.get("properties", "").split():
             return item
+    for item in items:
+        name = f"{item.get('id', '')} {item.get('href', '')}"
+        if item.get("media-type", "").startswith("image/") and "cover" in name.lower():
+            return item
+    return None
 
-    item = next(
-        (
-            item
-            for item in items
-            if "cover-image" in (item.get("properties") or "").split()
-        ),
-        None,
-    )
-    if item is not None:
-        return item
 
-    return next(
-        (
-            item
-            for item in items
-            if (item.get("media-type") or "").startswith("image/")
-            and "cover" in f"{item.get('id', '')} {item.get('href', '')}".lower()
-        ),
-        None,
-    )
+def _read_cover(archive, opf_path, item):
+    if item is None:
+        return None, None
+    path = _safe_archive_path(posixpath.dirname(opf_path), item.get("href", ""))
+    if not path:
+        return None, None
+    try:
+        cover = _read_entry(archive, path, MAX_IMAGE_BYTES)
+    except InvalidEpubError:
+        # Отсутствующая или слишком большая обложка не мешает чтению книги.
+        return None, None
+    media_type = detect_image_type(cover)
+    return (cover, media_type) if media_type else (None, None)
 
 
 def extract_epub_metadata(file, *, max_file_bytes=MAX_EPUB_BYTES):
-    """Читает только container.xml, OPF и найденную обложку из EPUB."""
+    """Проверяет архив и извлекает данные книги без распаковки на диск."""
     if isinstance(file, (bytes, bytearray)):
         file = BytesIO(bytes(file))
     if (_file_size(file) or 0) > max_file_bytes:
@@ -143,97 +194,22 @@ def extract_epub_metadata(file, *, max_file_bytes=MAX_EPUB_BYTES):
 
     try:
         with ZipFile(file) as archive:
-            entries = archive.infolist()
-            if len(entries) > MAX_EPUB_ENTRIES:
-                raise InvalidEpubError("EPUB содержит слишком много файлов.")
-            if sum(entry.file_size for entry in entries) > MAX_EPUB_UNCOMPRESSED_BYTES:
-                raise InvalidEpubError("Распакованный EPUB слишком велик.")
-            names = set()
-            for entry in entries:
-                path = PurePosixPath(entry.filename)
-                if (
-                    not entry.filename
-                    or "\\" in entry.filename
-                    or path.is_absolute()
-                    or ".." in path.parts
-                    or entry.filename in names
-                ):
-                    raise InvalidEpubError("EPUB содержит небезопасный путь.")
-                names.add(entry.filename)
-
-            if (
-                not entries
-                or entries[0].filename != "mimetype"
-                or entries[0].compress_type != 0
-                or _read_entry(archive, "mimetype", 20) != b"application/epub+zip"
-            ):
-                raise InvalidEpubError("Файл не является корректным пакетом EPUB.")
-            if archive.testzip() is not None:
-                raise InvalidEpubError("EPUB содержит повреждённые данные.")
-
-            container = _safe_xml(
-                _read_entry(archive, "META-INF/container.xml", MAX_XML_BYTES)
+            _validate_archive(archive)
+            path, metadata, manifest = _read_package(archive)
+            cover, media_type = _read_cover(
+                archive, path, _find_cover_item(metadata, manifest)
             )
-            if _local_name(container.tag) != "container":
-                raise InvalidEpubError("EPUB содержит некорректный container.xml.")
-            rootfile = next(
-                (
-                    element
-                    for element in container.iter()
-                    if _local_name(element.tag) == "rootfile"
-                ),
-                None,
+            return EpubMetadata(
+                title=_metadata_text(metadata, "title"),
+                author=_metadata_text(metadata, "creator"),
+                language=_metadata_text(metadata, "language"),
+                publisher=_metadata_text(metadata, "publisher"),
+                year=_publication_year(_metadata_text(metadata, "date")),
+                cover=cover,
+                cover_media_type=media_type,
             )
-            opf_path = (
-                rootfile.get("full-path", "").strip() if rootfile is not None else ""
-            )
-            opf_path = _safe_archive_path("", opf_path)
-            if not opf_path:
-                raise InvalidEpubError("EPUB не содержит корректный package document.")
-
-            package = _safe_xml(_read_entry(archive, opf_path, MAX_XML_BYTES))
-            if _local_name(package.tag) != "package":
-                raise InvalidEpubError("EPUB содержит некорректный package document.")
-            metadata = next(
-                (item for item in package if _local_name(item.tag) == "metadata"),
-                None,
-            )
-            manifest = next(
-                (item for item in package if _local_name(item.tag) == "manifest"),
-                None,
-            )
-            if metadata is None or manifest is None:
-                raise InvalidEpubError("EPUB не содержит metadata или manifest.")
-
-            values = {}
-            for element in metadata:
-                name = _local_name(element.tag)
-                if name in {"title", "creator", "language", "publisher", "date"}:
-                    values.setdefault(name, _text(element))
-
-            result = EpubMetadata(
-                title=values.get("title"),
-                author=values.get("creator"),
-                language=values.get("language"),
-                publisher=values.get("publisher"),
-                year=_publication_year(values.get("date")),
-            )
-            cover_item = _find_cover_item(metadata, manifest)
-            if cover_item is not None:
-                cover_path = _safe_archive_path(
-                    str(PurePosixPath(opf_path).parent),
-                    cover_item.get("href", ""),
-                )
-                if cover_path:
-                    try:
-                        cover = _read_entry(archive, cover_path, MAX_IMAGE_BYTES)
-                    except InvalidEpubError:
-                        cover = None
-                    media_type = detect_image_type(cover or b"")
-                    if cover and media_type:
-                        result.cover = cover
-                        result.cover_media_type = media_type
-            return result
+    except InvalidEpubError:
+        raise
     except (
         BadZipFile,
         EOFError,
@@ -242,8 +218,6 @@ def extract_epub_metadata(file, *, max_file_bytes=MAX_EPUB_BYTES):
         ValueError,
         zlib.error,
     ) as error:
-        if isinstance(error, InvalidEpubError):
-            raise
         raise InvalidEpubError("Файл не является корректным EPUB.") from error
     finally:
         if hasattr(file, "seek"):

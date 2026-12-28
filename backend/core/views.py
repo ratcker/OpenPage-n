@@ -1,5 +1,4 @@
-from django.db import OperationalError, connection
-from django.db.utils import DatabaseError
+from django.db import DatabaseError, connection
 from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiResponse,
@@ -16,7 +15,6 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 
-# Проверка состояния API
 @extend_schema(
     operation_id="health_check",
     summary="Проверить доступность API",
@@ -95,7 +93,7 @@ def ready(request):
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
-    except (OperationalError, DatabaseError):
+    except DatabaseError:
         return Response(
             {"status": "unavailable"},
             status=status.HTTP_503_SERVICE_UNAVAILABLE,

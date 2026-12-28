@@ -1,20 +1,15 @@
 import uuid
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError
-from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
-from rest_framework.test import APITestCase
-from rest_framework_simplejwt.tokens import RefreshToken
 
-from accounts.models import User
 from knowledge.models import Book, KnowledgeProfile, StorageCleanupJob
 from knowledge.storage import LocalKnowledgeStorage, book_storage_key
 
+from .base import KnowledgeAPITestCase
 from .helpers import make_pdf
 
 PNG = b"\x89PNG\r\n\x1a\ntest-avatar"
@@ -31,30 +26,10 @@ class FailingDeleteStorage(LocalKnowledgeStorage):
         super().delete(key)
 
 
-class AuthorProfileAPITestCase(APITestCase):
+class AuthorProfileAPITestCase(KnowledgeAPITestCase):
     def setUp(self):
-        self.media_directory = TemporaryDirectory()
-        self.addCleanup(self.media_directory.cleanup)
-        self.media_root = Path(self.media_directory.name)
-        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
-        self.media_override.enable()
-        self.addCleanup(self.media_override.disable)
-
-        self.user = User.objects.create_user(
-            email="author@example.com",
-            name="Пользователь",
-            password="test-password",
-        )
-        self.other_user = User.objects.create_user(
-            email="other@example.com",
-            name="Другой пользователь",
-            password="test-password",
-        )
+        super().setUp()
         self.profile_url = reverse("knowledge_profile")
-
-    def authenticate(self, user=None):
-        token = RefreshToken.for_user(user or self.user).access_token
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
     def avatar_file(self, content=PNG, content_type="image/png"):
         return SimpleUploadedFile(

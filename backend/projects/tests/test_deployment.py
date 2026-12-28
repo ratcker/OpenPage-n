@@ -108,6 +108,16 @@ class DeploymentTests(TestCase):
         self.project.save(update_fields=["deletion_status", "enabled"])
         self.assertEqual(self.authorize().json(), {"allowed": False})
 
+    def test_authorization_cannot_mix_two_approvals(self):
+        self.approve()
+        DeploymentApproval.objects.create(
+            project=self.project,
+            source_sha=NEW_SHA,
+            config_revision=2,
+            approved_by=self.approver,
+        )
+        self.assertEqual(self.authorize(source_sha=NEW_SHA).json(), {"allowed": False})
+
     def test_scheduler_returns_only_sealed_postgresql_credentials(self):
         self.project.config["postgresql"] = {"enabled": True}
         self.project.save(update_fields=["config"])
@@ -146,6 +156,16 @@ class DeploymentTests(TestCase):
             approved_by=self.approver,
         )
         self.assertEqual(DeploymentApproval.objects.count(), 2)
+
+    @patch("projects.admin.get_project_state")
+    def test_admin_logs_engine_failure_even_when_page_is_available(self, get_state):
+        self.client.force_login(self.approver)
+        get_state.side_effect = EngineAPIError("Таймаут")
+        with self.assertLogs("projects.admin", level="WARNING") as logs:
+            response = self.client.get(self.change_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(logs.records[0].msg, "project.state_unavailable")
+        self.assertEqual(logs.records[0].project_id, self.project.pk)
 
     @patch("projects.admin.get_project_state")
     def test_admin_shows_and_approves_the_successful_revision(self, get_state):

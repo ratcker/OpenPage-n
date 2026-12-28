@@ -1,6 +1,10 @@
+import logging
+
 from django.core.management.base import BaseCommand, CommandError
 
 from knowledge.storage_cleanup import process_storage_cleanup_batch
+
+logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
@@ -14,7 +18,13 @@ class Command(BaseCommand):
         if batch_size <= 0:
             raise CommandError("--batch-size должен быть положительным числом.")
 
-        result = process_storage_cleanup_batch(batch_size=batch_size)
+        try:
+            result = process_storage_cleanup_batch(batch_size=batch_size)
+        except Exception as error:
+            logger.exception("storage.batch_failed")
+            raise CommandError(
+                "Не удалось обработать очередь очистки файлов."
+            ) from error
         summary = (
             "Cleanup jobs: "
             f"claimed={result.claimed}, "

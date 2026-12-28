@@ -1,7 +1,5 @@
 from contextlib import contextmanager
 from datetime import timedelta
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.conf import settings
@@ -17,12 +15,12 @@ from rest_framework import status
 from rest_framework.settings import api_settings
 from rest_framework.test import APITestCase
 from rest_framework.throttling import SimpleRateThrottle
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import PendingRegistration, User
 from core.models import CacheEntry
 from core.throttles import LoginIPThrottle
 from knowledge.models import ArticleImageUploadSession, Book, KnowledgeProfile
+from knowledge.tests.base import KnowledgeAPITestCase
 from knowledge.tests.helpers import make_epub
 
 
@@ -53,14 +51,17 @@ def throttle_settings(**rates):
 class AuthenticationThrottleTests(APITestCase):
     password = "StrongThrottlePassword123!"
 
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email="limited@example.com",
+            name="Пользователь",
+            password=cls.password,
+        )
+
     def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
-        self.user = User.objects.create_user(
-            email="limited@example.com",
-            name="Пользователь",
-            password=self.password,
-        )
 
     def login(self, *, email=None, password=None, ip="198.51.100.10"):
         return self.client.post(
@@ -236,25 +237,13 @@ class AuthenticationThrottleTests(APITestCase):
         self.assertEqual(second.get("worker-visible-counter"), 1)
 
 
-class KnowledgeUploadThrottleTests(APITestCase):
+class KnowledgeUploadThrottleTests(KnowledgeAPITestCase):
     def setUp(self):
+        super().setUp()
         cache.clear()
         self.addCleanup(cache.clear)
-        self.media_directory = TemporaryDirectory()
-        self.addCleanup(self.media_directory.cleanup)
-        self.media_override = override_settings(
-            MEDIA_ROOT=Path(self.media_directory.name),
-        )
-        self.media_override.enable()
-        self.addCleanup(self.media_override.disable)
-        self.user = User.objects.create_user(
-            email="uploader@example.com",
-            name="Автор",
-            password="test-password",
-        )
         KnowledgeProfile.objects.create(user=self.user, display_name="Автор")
-        token = RefreshToken.for_user(self.user).access_token
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.authenticate()
 
     def book_data(self):
         return {

@@ -11,8 +11,6 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User
 from knowledge.epub import InvalidEpubError, extract_epub_metadata
@@ -24,6 +22,7 @@ from knowledge.storage import (
     book_storage_key,
 )
 
+from .base import KnowledgeAPITestCase
 from .helpers import make_epub, make_pdf
 
 JPEG = b"\xff\xd8\xff\xe0test-cover"
@@ -31,6 +30,23 @@ PNG = b"\x89PNG\r\n\x1a\ntest-cover"
 
 
 class EpubExtractionTests(TestCase):
+    def test_epub_fixture_is_identical_at_different_times(self):
+        original = make_epub()
+        with patch(
+            "zipfile.time.localtime", return_value=(2001, 1, 1, 0, 0, 0, 0, 1, 0)
+        ):
+            self.assertEqual(original, make_epub())
+
+    def test_oversized_cover_keeps_metadata_and_rewinds_stream(self):
+        stream = BytesIO(make_epub())
+        stream.seek(5)
+        with patch("knowledge.epub.MAX_IMAGE_BYTES", 1):
+            preview = extract_epub_metadata(stream)
+        self.assertEqual(preview.title, "Книга из EPUB")
+        self.assertIsNone(preview.cover)
+        self.assertIsNone(preview.cover_media_type)
+        self.assertEqual(stream.tell(), 0)
+
     def test_extracts_metadata_and_cover(self):
         result = extract_epub_metadata(BytesIO(make_epub(cover=JPEG)))
 
@@ -72,33 +88,12 @@ class EpubExtractionTests(TestCase):
                 extract_epub_metadata(BytesIO(make_epub()))
 
 
-class CatalogV2APITestCase(APITestCase):
+class BookMetadataAPITestCase(KnowledgeAPITestCase):
     def setUp(self):
-        self.media_directory = TemporaryDirectory()
-        self.addCleanup(self.media_directory.cleanup)
-        self.media_override = override_settings(
-            MEDIA_ROOT=Path(self.media_directory.name)
-        )
-        self.media_override.enable()
-        self.addCleanup(self.media_override.disable)
-
-        self.user = User.objects.create_user(
-            email="author@example.com",
-            name="Автор",
-            password="test-password",
-        )
-        self.other_user = User.objects.create_user(
-            email="other-author@example.com",
-            name="Другой автор",
-            password="test-password",
-        )
+        super().setUp()
         KnowledgeProfile.objects.create(user=self.user, display_name="Автор")
 
-    def authenticate(self, user=None):
-        token = RefreshToken.for_user(user or self.user).access_token
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
-
-    def create_model_book(self, *, user=None, cover_key=""):
+    def create_private_book(self, *, user=None, cover_key=""):
         book_id = uuid.uuid4()
         return Book.objects.create(
             id=book_id,
@@ -142,7 +137,7 @@ class CatalogV2APITestCase(APITestCase):
         return data
 
 
-class EpubPreviewAPITests(CatalogV2APITestCase):
+class EpubPreviewAPITests(BookMetadataAPITestCase):
     def setUp(self):
         super().setUp()
         self.authenticate()
@@ -199,12 +194,14 @@ class EpubPreviewAPITests(CatalogV2APITestCase):
                 self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
-class BookMetadataUploadAPITests(CatalogV2APITestCase):
+class BookUploadTestCase(BookMetadataAPITestCase):
     def setUp(self):
         super().setUp()
         self.authenticate()
         self.url = reverse("knowledge_books")
 
+
+class BookMetadataUploadAPITests(BookUploadTestCase):
     def test_upload_saves_metadata_and_extracted_cover(self):
         response = self.client.post(
             self.url,
@@ -317,12 +314,7 @@ class BookMetadataUploadAPITests(CatalogV2APITestCase):
         self.assertFalse(Book.objects.exists())
 
 
-class BookPublicationRightsAPITests(CatalogV2APITestCase):
-    def setUp(self):
-        super().setUp()
-        self.authenticate()
-        self.url = reverse("knowledge_books")
-
+class BookPublicationRightsAPITests(BookUploadTestCase):
     def post_public(self, **changes):
         return self.client.post(
             self.url,
@@ -403,7 +395,7 @@ class BookPublicationRightsAPITests(CatalogV2APITestCase):
         self.assertEqual(book.rights_statement_version, "1")
 
     def test_existing_public_book_without_confirmation_serializes_as_null(self):
-        book = self.create_model_book()
+        book = self.create_private_book()
         Book.objects.filter(pk=book.pk).update(visibility=Book.Visibility.PUBLIC)
 
         response = self.client.get(
@@ -416,12 +408,7 @@ class BookPublicationRightsAPITests(CatalogV2APITestCase):
         self.assertIsNone(response.data["rights_statement_version"])
 
 
-class BookUploadValidationAPITests(CatalogV2APITestCase):
-    def setUp(self):
-        super().setUp()
-        self.authenticate()
-        self.url = reverse("knowledge_books")
-
+class BookUploadValidationAPITests(BookUploadTestCase):
     def test_book_at_configured_size_limit_is_accepted(self):
         content = make_pdf()
         with override_settings(KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES=len(content)):
@@ -475,10 +462,10 @@ class BookUploadValidationAPITests(CatalogV2APITestCase):
         self.assertFalse(Book.objects.exists())
 
 
-class BookMetadataPatchAPITests(CatalogV2APITestCase):
+class BookMetadataPatchAPITests(BookMetadataAPITestCase):
     def setUp(self):
         super().setUp()
-        self.book = self.create_model_book()
+        self.book = self.create_private_book()
         self.url = reverse(
             "knowledge_book_detail",
             kwargs={"book_uuid": self.book.id},

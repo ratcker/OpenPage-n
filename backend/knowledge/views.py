@@ -1,7 +1,7 @@
 import base64
+import logging
 
 from django.conf import settings
-from django.db import transaction
 from django.db.models import BooleanField, Exists, OuterRef, Q, Value
 from django.db.utils import IntegrityError
 from django.shortcuts import get_object_or_404
@@ -35,14 +35,18 @@ from .serializers import (
     UserLibraryBookSerializer,
 )
 from .services import (
+    add_to_library,
     create_book,
     create_knowledge_profile,
     delete_knowledge_profile_avatar,
+    save_reading_progress,
     update_book_metadata,
     update_knowledge_profile,
 )
 from .storage import get_knowledge_storage
 from .storage_cleanup import delete_storage_backed_queryset
+
+logger = logging.getLogger(__name__)
 
 KNOWLEDGE_TAG = "База знаний"
 BOOK_MAX_UPLOAD_MB = settings.KNOWLEDGE_BOOK_MAX_UPLOAD_BYTES // (1024 * 1024)
@@ -69,10 +73,6 @@ def _book_for_reader(
     if book.visibility != Book.Visibility.PUBLIC and book.uploaded_by_id != user.id:
         raise PermissionDenied(message)
     return book
-
-
-def _get_or_add_library_book(user, book):
-    return UserLibraryBook.objects.get_or_create(user=user, book=book)
 
 
 def _with_library_membership(queryset, user):
@@ -180,7 +180,9 @@ class BookListView(GenericAPIView):
         except InvalidBookFile as error:
             raise ValidationError({"file": str(error)}) from error
         except Exception as error:
+            logger.exception("book.upload_failed")
             raise APIException("Не удалось сохранить книгу.") from error
+        logger.info("book.uploaded", extra={"book_id": book.pk})
         return Response(
             self.get_serializer(book).data,
             status=status.HTTP_201_CREATED,
@@ -252,7 +254,9 @@ class BookDetailView(GenericAPIView):
                 storage=storage,
             )
         except Exception as error:
+            logger.exception("book.update_failed", extra={"book_id": book.pk})
             raise APIException("Не удалось обновить metadata книги.") from error
+        logger.info("book.updated", extra={"book_id": book.pk})
         return Response(
             BookSerializer(
                 book,
@@ -282,7 +286,9 @@ class BookDetailView(GenericAPIView):
         if book.uploaded_by_id != request.user.id:
             raise PermissionDenied("Удалять книгу может только её владелец.")
 
-        delete_storage_backed_queryset(Book.objects.filter(id=book.id))
+        deleted, _ = delete_storage_backed_queryset(Book.objects.filter(id=book.id))
+        if deleted:
+            logger.info("book.deleted", extra={"book_id": book.pk})
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -368,10 +374,11 @@ class BookContentView(GenericAPIView):
                 expires_in,
             )
         except Exception as error:
+            logger.exception("book.delivery_failed", extra={"book_id": book.pk})
             raise APIException("Не удалось подготовить файл книги.") from error
 
         if request.user.is_authenticated:
-            _get_or_add_library_book(request.user, book)
+            add_to_library(request.user, book)
 
         return Response({"url": url, "expires_in": expires_in})
 
@@ -483,7 +490,7 @@ class LibraryBookView(GenericAPIView):
             request.user, book_uuid, message="Эту приватную книгу нельзя добавить."
         )
 
-        entry, created = _get_or_add_library_book(request.user, book)
+        entry, created = add_to_library(request.user, book)
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(
             self.get_serializer(entry).data,
@@ -553,17 +560,9 @@ class LibraryProgressView(GenericAPIView):
         )
         serializer.is_valid(raise_exception=True)
 
-        with transaction.atomic():
-            entry, _ = _get_or_add_library_book(request.user, book)
-            entry.reading_location = serializer.validated_data["reading_location"]
-            entry.reading_percentage = serializer.validated_data["reading_percentage"]
-            entry.save(
-                update_fields=(
-                    "reading_location",
-                    "reading_percentage",
-                    "updated_at",
-                )
-            )
+        entry = save_reading_progress(
+            user=request.user, book=book, **serializer.validated_data
+        )
 
         return Response(
             UserLibraryBookSerializer(entry, context={"request": request}).data
@@ -629,13 +628,16 @@ class KnowledgeProfileView(GenericAPIView):
                 data=serializer.validated_data,
                 storage=storage,
             )
-        except IntegrityError as error:
-            if KnowledgeProfile.objects.filter(user=request.user).exists():
-                raise Conflict("Профиль автора уже существует.") from error
-            raise APIException("Не удалось создать профиль автора.") from error
         except Exception as error:
+            if (
+                isinstance(error, IntegrityError)
+                and KnowledgeProfile.objects.filter(user=request.user).exists()
+            ):
+                raise Conflict("Профиль автора уже существует.") from error
+            logger.exception("profile.creation_failed")
             raise APIException("Не удалось создать профиль автора.") from error
 
+        logger.info("profile.created")
         return _profile_response(profile, storage, status.HTTP_201_CREATED)
 
     @extend_schema(
@@ -672,8 +674,10 @@ class KnowledgeProfileView(GenericAPIView):
                 storage=storage,
             )
         except Exception as error:
+            logger.exception("profile.update_failed")
             raise APIException("Не удалось обновить профиль автора.") from error
 
+        logger.info("profile.updated")
         return _profile_response(profile, storage)
 
 
@@ -701,6 +705,7 @@ class KnowledgeProfileAvatarView(GenericAPIView):
         try:
             profile = delete_knowledge_profile_avatar(profile=profile)
         except Exception as error:
+            logger.exception("profile.avatar_delete_failed")
             raise APIException("Не удалось удалить avatar профиля.") from error
 
         return _profile_response(profile)

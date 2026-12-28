@@ -12,7 +12,6 @@ from .models import (
 )
 
 
-# Профили авторов материалов
 @admin.register(KnowledgeProfile)
 class KnowledgeProfileAdmin(StorageCleanupAdminMixin, admin.ModelAdmin):
     list_display = ("user", "display_name", "public_id")
@@ -21,7 +20,6 @@ class KnowledgeProfileAdmin(StorageCleanupAdminMixin, admin.ModelAdmin):
     raw_id_fields = ("user",)
 
 
-# Глобальный каталог книг
 @admin.register(Book)
 class BookAdmin(StorageCleanupAdminMixin, admin.ModelAdmin):
     list_display = (
@@ -48,7 +46,6 @@ class BookAdmin(StorageCleanupAdminMixin, admin.ModelAdmin):
     ordering = ("-created_at",)
 
 
-# Личные библиотеки пользователей
 @admin.register(UserLibraryBook)
 class UserLibraryBookAdmin(admin.ModelAdmin):
     list_display = (

@@ -5,7 +5,6 @@ from django.db.models.functions import Lower
 from .managers import UserManager
 
 
-# Пользователь
 class User(AbstractUser):
     username = None
     email = models.EmailField(unique=True)
@@ -27,7 +26,6 @@ class User(AbstractUser):
         ]
 
 
-# Незавершённая регистрация
 class PendingRegistration(models.Model):
     email = models.EmailField(unique=True)
     name = models.CharField(max_length=100)

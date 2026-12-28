@@ -1,8 +1,10 @@
 from unittest.mock import patch
 
 from django.contrib.admin.sites import AdminSite
+from django.db import connection
 from django.db.models.deletion import ProtectedError
 from django.test import RequestFactory, TestCase
+from django.test.utils import CaptureQueriesContext
 
 from accounts.admin import CustomUserAdmin
 from accounts.models import User
@@ -24,13 +26,7 @@ from knowledge.models import (
 )
 from knowledge.storage_cleanup import process_storage_cleanup_batch
 
-
-class RecordingStorage:
-    def __init__(self):
-        self.deleted = []
-
-    def delete(self, key):
-        self.deleted.append(key)
+from .helpers import RecordingStorage
 
 
 class AdminStorageCleanupTests(TestCase):
@@ -76,7 +72,15 @@ class AdminStorageCleanupTests(TestCase):
         article_ids = [first_article.pk, second_article.pk]
         queryset = Article.objects.filter(pk__in=article_ids)
 
-        ArticleAdmin(Article, self.site).delete_queryset(self.request, queryset)
+        with CaptureQueriesContext(connection) as queries:
+            ArticleAdmin(Article, self.site).delete_queryset(self.request, queryset)
+        inserts = [
+            q
+            for q in queries
+            if q["sql"].startswith("INSERT")
+            and StorageCleanupJob._meta.db_table in q["sql"]
+        ]
+        self.assertEqual(len(inserts), 1)
 
         self.assertFalse(Article.objects.filter(pk__in=article_ids).exists())
         self.assertCountEqual(

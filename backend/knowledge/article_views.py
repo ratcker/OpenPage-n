@@ -1,3 +1,5 @@
+import logging
+
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import HttpResponseRedirect
@@ -32,6 +34,8 @@ from .pagination import KnowledgePagination
 from .serializers import KnowledgeDetailResponseSerializer
 from .storage import get_knowledge_storage
 from .views import KNOWLEDGE_TAG, PublicGetOrAuthenticated, detail_response
+
+logger = logging.getLogger(__name__)
 
 
 class Gone(APIException):
@@ -110,6 +114,7 @@ class ArticleListView(GenericAPIView):
         except DjangoValidationError as error:
             raise ValidationError(_validation_detail(error)) from error
 
+        logger.info("article.created", extra={"article_id": article.pk})
         return Response(
             self.get_serializer(article).data,
             status=status.HTTP_201_CREATED,
@@ -198,6 +203,7 @@ class ArticleDetailView(GenericAPIView):
             )
         except DjangoValidationError as error:
             raise ValidationError(_validation_detail(error)) from error
+        logger.info("article.updated", extra={"article_id": article.pk})
         return Response(self.get_serializer(article).data)
 
     @extend_schema(
@@ -221,9 +227,12 @@ class ArticleDetailView(GenericAPIView):
         if article.created_by_id != request.user.id:
             raise PermissionDenied("Удалять статью может только её автор.")
         try:
-            delete_article(article=article)
+            deleted = delete_article(article=article)
         except Exception as error:
+            logger.exception("article.delete_failed", extra={"article_id": article.pk})
             raise APIException("Не удалось удалить статью.") from error
+        if deleted:
+            logger.info("article.deleted", extra={"article_id": article.pk})
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -246,6 +255,7 @@ class ArticleUploadSessionView(GenericAPIView):
     def post(self, request):
         _require_author_profile(request.user)
         session = ArticleImageUploadSession.objects.create(user=request.user)
+        logger.info("article.upload_started")
         return Response(
             ArticleUploadSessionSerializer(session).data,
             status=status.HTTP_201_CREATED,
@@ -294,7 +304,9 @@ class ArticleImageUploadView(GenericAPIView):
                 storage=storage,
             )
         except Exception as error:
+            logger.exception("article.image_upload_failed")
             raise APIException("Не удалось сохранить изображение статьи.") from error
+        logger.info("article.image_uploaded", extra={"image_id": image.pk})
         return Response(
             ArticleImageSerializer(image, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -339,6 +351,9 @@ class ArticleImageView(GenericAPIView):
                 settings.KNOWLEDGE_CONTENT_URL_TTL_SECONDS,
             )
         except Exception as error:
+            logger.exception(
+                "article.image_delivery_failed", extra={"image_id": image.pk}
+            )
             raise APIException("Не удалось подготовить изображение статьи.") from error
         return HttpResponseRedirect(url)
 

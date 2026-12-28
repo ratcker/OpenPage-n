@@ -10,6 +10,7 @@ from drf_spectacular.utils import (
     extend_schema,
 )
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -142,11 +143,13 @@ def clear_refresh_cookie(response):
     )
 
 
-def auth_response(user, refresh):
+def auth_response(user, *, event):
+    refresh = RefreshToken.for_user(user)
     response = Response(
         {"access": str(refresh.access_token), "user": UserSerializer(user).data}
     )
     set_refresh_cookie(response, refresh)
+    logger.info(event, extra={"user_id": user.pk})
     return response
 
 
@@ -310,7 +313,7 @@ class RegisterView(PublicAuthView):
                 email=email, name=data["name"], password=data["password"]
             )
         except EmailDeliveryError:
-            logger.exception("Не удалось отправить код подтверждения регистрации.")
+            logger.exception("auth.email_failed")
             return Response(
                 {
                     "detail": (
@@ -320,6 +323,7 @@ class RegisterView(PublicAuthView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        logger.info("auth.code_sent")
         return Response(
             {
                 "detail": "Код подтверждения отправлен на email.",
@@ -388,7 +392,12 @@ class VerifyEmailView(PublicAuthView):
     def post(self, request):
         serializer = VerifyEmailSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = confirm_registration(**serializer.validated_data)
+        try:
+            user = confirm_registration(**serializer.validated_data)
+        except ValidationError:
+            logger.warning("auth.verification_rejected")
+            raise
+        logger.info("auth.registered", extra={"user_id": user.pk})
         return Response(
             UserSerializer(user).data,
             status=status.HTTP_201_CREATED,
@@ -455,9 +464,12 @@ class LoginView(PublicAuthView):
     )
     def post(self, request):
         serializer = LoginSerializer(data=request.data, context={"request": request})
-        serializer.is_valid(raise_exception=True)
-        user = serializer.validated_data["user"]
-        return auth_response(user, RefreshToken.for_user(user))
+        try:
+            serializer.is_valid(raise_exception=True)
+        except ValidationError:
+            logger.warning("auth.login_rejected")
+            raise
+        return auth_response(serializer.validated_data["user"], event="auth.login")
 
 
 class RefreshView(PublicAuthView):
@@ -523,6 +535,7 @@ class RefreshView(PublicAuthView):
             )
             old_refresh.blacklist()
         except (TokenError, User.DoesNotExist, KeyError):
+            logger.warning("auth.refresh_rejected")
             response = Response(
                 {"detail": "Refresh-токен недействителен или истёк."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -530,7 +543,7 @@ class RefreshView(PublicAuthView):
             clear_refresh_cookie(response)
             return response
 
-        return auth_response(user, RefreshToken.for_user(user))
+        return auth_response(user, event="auth.refreshed")
 
 
 class LogoutView(PublicAuthView):
@@ -568,7 +581,9 @@ class LogoutView(PublicAuthView):
 
         if refresh_value:
             try:
-                RefreshToken(refresh_value).blacklist()
+                refresh = RefreshToken(refresh_value)
+                refresh.blacklist()
+                logger.info("auth.logout", extra={"user_id": refresh.get("user_id")})
             except TokenError:
                 # Выход должен сработать и с недействительным токеном в cookie.
                 pass

@@ -7,11 +7,12 @@ from django.db import IntegrityError
 from django.test import TestCase
 
 from accounts.models import User
-from knowledge.models import Book, UserLibraryBook
+from knowledge.models import Book, StorageCleanupJob, UserLibraryBook
 from knowledge.services import create_book
 from knowledge.storage import (
     LocalKnowledgeStorage,
 )
+from knowledge.storage_cleanup import process_storage_cleanup_batch
 
 from .helpers import make_epub, make_pdf
 
@@ -128,6 +129,25 @@ class CreateBookTests(TestCase):
             self.assertFalse(UserLibraryBook.objects.exists())
             self.assertIsNotNone(storage.last_key)
             self.assertFalse(storage.exists(storage.last_key))
+
+    def test_partial_upload_survives_failed_rollback_only_until_retry(self):
+        with TemporaryDirectory() as root:
+            storage = FailingAfterSaveStorage(root=root)
+            with (
+                patch.object(storage, "delete", side_effect=OSError("offline")),
+                self.assertLogs("knowledge.storage", "ERROR") as logs,
+                self.assertRaisesRegex(OSError, "Storage failure"),
+            ):
+                self.create_book(storage)
+            job = StorageCleanupJob.objects.get()
+            self.assertEqual(logs.records[0].job_id, job.pk)
+            self.assertEqual(job.storage_key, storage.last_key)
+            self.assertTrue(storage.exists(job.storage_key))
+            self.assertFalse(Book.objects.exists())
+            self.assertEqual(
+                process_storage_cleanup_batch(storage=storage).completed, 1
+            )
+            self.assertFalse(storage.exists(job.storage_key))
 
     def test_library_failure_rolls_back_book_and_removes_saved_file(self):
         with TemporaryDirectory() as root:

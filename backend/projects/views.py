@@ -1,4 +1,5 @@
 import json
+import logging
 from functools import wraps
 from uuid import UUID
 
@@ -30,7 +31,7 @@ from .engine_api import (
     queue_build,
     registration_domain,
 )
-from .models import DeploymentApproval, Project
+from .models import Project
 from .sealing import SecretEncryptionError
 from .serializers import (
     ProjectConflictSerializer,
@@ -39,8 +40,16 @@ from .serializers import (
     ProjectSerializer,
     RebuildSerializer,
 )
-from .services import reconcile_project_deletion, register_project, sync_project
-from .validators import SOURCE_SHA, is_sealed_secret
+from .services import (
+    current_project,
+    deployment_decision,
+    reconcile_project_deletion,
+    register_project,
+    sync_project,
+)
+from .validators import SOURCE_SHA
+
+logger = logging.getLogger(__name__)
 
 PROJECT_CONFLICTS = {
     "owner": ("project_limit", "У пользователя уже есть проект."),
@@ -95,18 +104,7 @@ class ProjectListView(APIView):
         responses={200: ProjectSerializer(many=True), 401: DetailResponseSerializer},
     )
     def get(self, request):
-        projects = Project.objects.filter(owner=request.user)
-        project = projects.exclude(
-            deletion_status=Project.DeletionStatus.DELETED
-        ).first()
-        if project is None:
-            project = projects.filter(
-                deletion_status=Project.DeletionStatus.DELETED
-            ).first()
-        if project is not None:
-            sync_project(project)
-            if project.deletion_status == Project.DeletionStatus.DELETED:
-                project = None
+        project = current_project(request.user)
         response = Response(
             ProjectSerializer([project] if project else [], many=True).data
         )
@@ -185,6 +183,7 @@ class ProjectListView(APIView):
                 projects.filter(pk=error.project_id).first(),
             )
         except SecretEncryptionError:
+            logger.exception("project.encryption_failed")
             return _registration_failed(
                 "encryption_unavailable", "Не удалось зашифровать секреты проекта."
             )
@@ -220,6 +219,7 @@ def reconcile_deletions(request):
     try:
         reconcile_project_deletion()
     except EngineAPIError:
+        logger.exception("project.reconciliation_failed")
         return JsonResponse({"error": "deletion not confirmed"}, status=503)
     return JsonResponse({"ok": True})
 
@@ -250,33 +250,7 @@ def authorize_deployment(request):
     except (ValueError, TypeError, AttributeError, OSError, RecursionError):
         return JsonResponse({"error": "invalid deployment revision"}, status=400)
 
-    approval = (
-        DeploymentApproval.objects.select_related("project")
-        .filter(
-            project_id=project_id,
-            project__enabled=True,
-            project__deletion_status=Project.DeletionStatus.ACTIVE,
-            source_sha=sha,
-            config_revision=revision,
-        )
-        .first()
-    )
-    if approval is None:
-        return JsonResponse({"allowed": False})
-
-    result = {"allowed": True}
-    project = approval.project
-    if project.postgresql_enabled:
-        if not is_sealed_secret(project.postgresql_encrypted_password):
-            return JsonResponse({"allowed": False})
-        result["postgresql"] = {
-            "host": "postgresql",
-            "port": 5432,
-            "database": "app",
-            "user": "app",
-            "encrypted_password": project.postgresql_encrypted_password,
-        }
-    return JsonResponse(result)
+    return JsonResponse(deployment_decision(project_id, sha, revision))
 
 
 class ProjectBuildsView(APIView):
@@ -300,6 +274,9 @@ class ProjectBuildsView(APIView):
                 build_history(project.pk), headers={"Cache-Control": "no-store"}
             )
         except EngineAPIError:
+            logger.warning(
+                "project.builds_unavailable", extra={"project_id": project.pk}
+            )
             return Response({"detail": "История сборок недоступна."}, status=503)
 
     @extend_schema(
@@ -316,6 +293,9 @@ class ProjectBuildsView(APIView):
         try:
             result = queue_build(project.pk, data.data)
         except EngineAPIError:
+            logger.exception(
+                "project.build_unconfirmed", extra={"project_id": project.pk}
+            )
             return Response(
                 {"detail": "Engine не подтвердил запуск. Обновите историю."}, status=503
             )
@@ -326,4 +306,5 @@ class ProjectBuildsView(APIView):
                 },
                 status=409,
             )
+        logger.info("project.build_queued", extra={"project_id": project.pk})
         return Response(result, status=202)

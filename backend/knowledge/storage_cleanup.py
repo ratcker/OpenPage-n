@@ -1,8 +1,9 @@
-from dataclasses import dataclass
+import logging
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass
 
-from botocore.exceptions import ClientError
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
@@ -14,7 +15,10 @@ from .models import (
     KnowledgeProfile,
     StorageCleanupJob,
 )
-from .storage import get_knowledge_storage
+from .storage import get_knowledge_storage, is_missing_object
+
+logger = logging.getLogger(__name__)
+CRITICAL_CLEANUP_ATTEMPTS = 5
 
 ARTICLE_DELETED = "article_deleted"
 ARTICLE_IMAGE_DELETED = "article_image_deleted"
@@ -89,8 +93,13 @@ def delete_storage_backed_queryset(queryset):
 
         # После каскадного удаления ключи связанных файлов уже не получить.
         keys, reason = _storage_keys_for_delete(model, object_ids)
-        for key in dict.fromkeys(key for key in keys if key):
-            enqueue_storage_cleanup(key, reason)
+        StorageCleanupJob.objects.bulk_create(
+            [
+                StorageCleanupJob(storage_key=key, reason=reason)
+                for key in dict.fromkeys(keys)
+                if key
+            ]
+        )
 
         return model.objects.filter(pk__in=object_ids).delete()
 
@@ -108,65 +117,62 @@ def _try_advisory_lock(job_id):
         return cursor.fetchone()[0]
 
 
-def _release_advisory_lock(job_id):
-    if connection.vendor != "postgresql":
+def _session_lost(session):
+    return connection.vendor == "postgresql" and (
+        connection.connection is not session or session.closed
+    )
+
+
+def _release_advisory_lock(job_id, session):
+    if connection.vendor != "postgresql" or _session_lost(session):
         return
     lock_id = _advisory_lock_id(job_id)
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_unlock(%s)", [lock_id])
 
 
-def _claim_pending_jobs(batch_size):
-    claimed = []
-    try:
-        with transaction.atomic():
-            jobs = StorageCleanupJob.objects.filter(completed_at__isnull=True).order_by(
-                "created_at", "id"
-            )
-            if connection.features.has_select_for_update:
-                jobs = jobs.select_for_update(
-                    skip_locked=connection.features.has_select_for_update_skip_locked
-                )
+@transaction.atomic
+def _claim_pending_jobs(batch_size, locks):
+    # Не даём постоянно падающему заданию занять начало каждого пакета.
+    jobs = StorageCleanupJob.objects.filter(completed_at__isnull=True).order_by(
+        "attempts", "created_at", "id"
+    )
+    if connection.features.has_select_for_update:
+        jobs = jobs.select_for_update(
+            skip_locked=connection.features.has_select_for_update_skip_locked
+        )
 
-            # К моменту удаления файлов транзакция уже освободит строки.
-            # Блокировка сеанса PostgreSQL удерживает задание до конца обработки.
-            for job in jobs[:batch_size]:
-                if _try_advisory_lock(job.id):
-                    claimed.append(job)
-    except Exception:
-        for job in claimed:
-            _release_advisory_lock(job.id)
-        raise
+    # При выходе из транзакции строки освободятся. Блокировки сеанса остаются
+    # до конца обработки и снимаются даже при сбое записи результата в БД.
+    claimed = []
+    # Считаем только захваченные задания. Другой обработчик уже мог освободить
+    # строку, но ещё удерживать блокировку сеанса на время удаления файла.
+    for job in jobs.iterator(chunk_size=batch_size):
+        if _try_advisory_lock(job.id):
+            locks.callback(_release_advisory_lock, job.id, connection.connection)
+            claimed.append(job)
+            if len(claimed) == batch_size:
+                break
     return claimed
 
 
-def _is_missing_object_error(error):
-    if isinstance(error, FileNotFoundError):
-        return True
-    if isinstance(error, ClientError):
-        code = error.response.get("Error", {}).get("Code")
-        return code in {"404", "NoSuchKey", "NotFound"}
-    return False
+def _check_session(session):
+    # Новое соединение не владеет блокировками предыдущего.
+    if _session_lost(session):
+        raise OperationalError("Потеряно соединение, удерживавшее задания очистки.")
 
 
 def _record_failure(job, error):
-    message = f"{type(error).__name__}: {error}"[:4000]
-    StorageCleanupJob.objects.filter(
-        id=job.id,
-        completed_at__isnull=True,
-    ).update(
-        attempts=F("attempts") + 1,
-        last_error=message,
+    attempts = job.attempts + 1
+    logger.log(
+        logging.CRITICAL if attempts >= CRITICAL_CLEANUP_ATTEMPTS else logging.ERROR,
+        "storage.cleanup_failed",
+        extra={"job_id": job.pk, "attempts": attempts},
+        exc_info=True,
     )
-
-
-def _record_success(job):
-    StorageCleanupJob.objects.filter(
-        id=job.id,
-        completed_at__isnull=True,
-    ).update(
-        completed_at=timezone.now(),
-        last_error="",
+    StorageCleanupJob.objects.filter(pk=job.pk, completed_at__isnull=True).update(
+        attempts=F("attempts") + 1,
+        last_error=f"{type(error).__name__}: {error}"[:4000],
     )
 
 
@@ -176,27 +182,29 @@ def process_storage_cleanup_batch(*, batch_size=100, storage=None):
     if storage is None:
         storage = get_knowledge_storage()
 
-    jobs = _claim_pending_jobs(batch_size)
-    completed = 0
     failed = 0
-
-    for job in jobs:
-        try:
+    with ExitStack() as locks:
+        jobs = _claim_pending_jobs(batch_size, locks)
+        session = connection.connection
+        for job in jobs:
+            _check_session(session)
             try:
                 storage.delete(job.storage_key)
             except Exception as error:
-                if not _is_missing_object_error(error):
-                    raise
-            _record_success(job)
-            completed += 1
-        except Exception as error:
-            _record_failure(job, error)
-            failed += 1
-        finally:
-            _release_advisory_lock(job.id)
+                _check_session(session)
+                # После сбоя между удалением и записью результата файла уже может не быть.
+                if not is_missing_object(error):
+                    _record_failure(job, error)
+                    failed += 1
+                    continue
+            _check_session(session)
+            StorageCleanupJob.objects.filter(
+                pk=job.pk, completed_at__isnull=True
+            ).update(completed_at=timezone.now(), last_error="")
 
-    return CleanupBatchResult(
-        claimed=len(jobs),
-        completed=completed,
-        failed=failed,
+    result = CleanupBatchResult(
+        claimed=len(jobs), completed=len(jobs) - failed, failed=failed
     )
+    if jobs:
+        logger.info("storage.cleanup_finished", extra=asdict(result))
+    return result

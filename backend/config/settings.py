@@ -45,6 +45,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "core.middleware.RequestLoggingMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -167,7 +168,10 @@ AUTH_PASSWORD_VALIDATORS = [
 # Отправка почты и подтверждение регистрации
 EMAIL_BACKEND = os.environ.get(
     "DJANGO_EMAIL_BACKEND",
-    "django.core.mail.backends.console.EmailBackend",
+    # Консольный бэкенд выводит адрес и код подтверждения в журнал контейнера.
+    "django.core.mail.backends.console.EmailBackend"
+    if DEBUG
+    else "django.core.mail.backends.smtp.EmailBackend",
 )
 DEFAULT_FROM_EMAIL = os.environ.get(
     "DJANGO_DEFAULT_FROM_EMAIL",
@@ -224,6 +228,8 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "0.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
+    # Сохраняем имя общей схемы health и ready для уже сгенерированных клиентов.
+    "ENUM_NAME_OVERRIDES": {"Status1a8Enum": ["ok"]},
     "TAGS": [
         {
             "name": "Авторизация",
@@ -259,3 +265,35 @@ SIMPLE_JWT = {
 }
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Собираем журналы приложений в stdout, не включая отладочный вывод сторонних библиотек.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"json": {"()": "core.logging.JsonFormatter"}},
+    "filters": {"requests": {"()": "core.logging.RequestLogFilter"}},
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "stream": "ext://sys.stdout",
+            "formatter": "json",
+            "filters": ["requests"],
+        },
+    },
+    "loggers": {
+        name: {
+            "handlers": ["console"],
+            "level": os.environ.get("DJANGO_LOG_LEVEL", "INFO").strip().upper(),
+            "propagate": False,
+        }
+        for name in (
+            "accounts",
+            "core",
+            "knowledge",
+            "projects",
+            "django.request",
+            "django.server",
+            "django.security",
+        )
+    },
+}

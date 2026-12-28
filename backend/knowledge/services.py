@@ -21,6 +21,23 @@ from .storage_cleanup import (
 )
 
 
+def add_to_library(user, book):
+    return UserLibraryBook.objects.get_or_create(user=user, book=book)
+
+
+def save_reading_progress(*, user, book, reading_location, reading_percentage):
+    # При первом сохранении создаём запись сразу с прогрессом, без промежуточного нуля.
+    entry, _ = UserLibraryBook.objects.update_or_create(
+        user=user,
+        book=book,
+        defaults={
+            "reading_location": reading_location,
+            "reading_percentage": reading_percentage,
+        },
+    )
+    return entry
+
+
 def create_book(
     *,
     user,

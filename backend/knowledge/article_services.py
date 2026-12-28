@@ -8,7 +8,12 @@ from django.utils import timezone
 
 from .covers import read_image
 from .models import Article, ArticleImage, ArticleImageUploadSession
-from .storage import article_image_storage_key, get_knowledge_storage, storage_uploads
+from .storage import (
+    article_image_storage_key,
+    get_knowledge_storage,
+    is_missing_object,
+    storage_uploads,
+)
 from .storage_cleanup import delete_storage_backed_queryset
 
 
@@ -114,7 +119,8 @@ def create_article_image(*, upload_session, image, storage=None):
 
 
 def delete_article(*, article):
-    delete_storage_backed_queryset(Article.objects.filter(id=article.id))
+    deleted, _ = delete_storage_backed_queryset(Article.objects.filter(id=article.id))
+    return bool(deleted)
 
 
 def delete_abandoned_upload_session(*, session, cutoff, storage=None):
@@ -134,6 +140,11 @@ def delete_abandoned_upload_session(*, session, cutoff, storage=None):
             return False
 
         for key in session.images.values_list("storage_key", flat=True):
-            storage.delete(key)
+            try:
+                storage.delete(key)
+            except Exception as error:
+                # При повторе часть изображений уже могла быть удалена.
+                if not is_missing_object(error):
+                    raise
         session.delete()
     return True

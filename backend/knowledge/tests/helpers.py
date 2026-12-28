@@ -1,5 +1,5 @@
 from io import BytesIO
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 
 def make_pdf():
@@ -73,15 +73,32 @@ def make_epub(
 
     output = BytesIO()
     with ZipFile(output, "w") as archive:
-        archive.writestr("mimetype", "application/epub+zip", compress_type=ZIP_STORED)
+        # У ZipInfo фиксированная дата. Передача имени напрямую подставляет
+        # текущее время, и два одинаковых EPUB могут различаться побайтно.
         archive.writestr(
-            "META-INF/container.xml",
+            ZipInfo("mimetype"), "application/epub+zip", compress_type=ZIP_STORED
+        )
+        archive.writestr(
+            ZipInfo("META-INF/container.xml"),
             container,
             compress_type=ZIP_DEFLATED,
         )
-        archive.writestr("OEBPS/content.opf", opf, compress_type=ZIP_DEFLATED)
+        archive.writestr(ZipInfo("OEBPS/content.opf"), opf, compress_type=ZIP_DEFLATED)
         if cover is not None:
-            archive.writestr("OEBPS/images/cover.jpg", cover)
+            archive.writestr(ZipInfo("OEBPS/images/cover.jpg"), cover)
         for name, content in extra_entries or ():
-            archive.writestr(name, content)
+            archive.writestr(ZipInfo(name), content)
     return output.getvalue()
+
+
+class RecordingStorage:
+    def __init__(self, failures=None):
+        self.failures = dict(failures or {})
+        self.deleted = []
+
+    def delete(self, key):
+        self.deleted.append(key)
+        remaining = self.failures.get(key, 0)
+        if remaining:
+            self.failures[key] = remaining - 1
+            raise OSError(f"temporary failure for {key}")

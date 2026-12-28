@@ -1,4 +1,5 @@
-from contextlib import contextmanager, suppress
+import logging
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 from time import time
 from urllib.parse import urlencode
@@ -12,7 +13,10 @@ from django.core import signing
 from django.core.exceptions import ImproperlyConfigured
 from django.core.files.base import ContentFile, File
 from django.core.files.storage import FileSystemStorage
+from django.db import transaction
 from django.urls import reverse
+
+logger = logging.getLogger(__name__)
 
 LOCAL_STORAGE_URL_SALT = "knowledge.local-storage"
 
@@ -44,47 +48,46 @@ def book_storage_key(book_id, book_format):
     return f"books/{normalized_id}/original.{book_format}"
 
 
-def book_cover_storage_key(book_id, media_type, cover_id=None):
-    """Строит новый ключ обложки, не перезаписывая предыдущий объект."""
+def _image_ids(parent_id, image_id, message):
+    # При замене пишем в новый объект, чтобы при откате осталась прежняя версия.
     try:
-        normalized_id = UUID(str(book_id))
-        normalized_cover_id = UUID(str(cover_id)) if cover_id else uuid4()
+        return UUID(str(parent_id)), UUID(str(image_id)) if image_id else uuid4()
     except (TypeError, ValueError, AttributeError) as error:
-        raise ValueError("Book and cover ids must be valid UUIDs.") from error
+        raise ValueError(message) from error
 
+
+def book_cover_storage_key(book_id, media_type, cover_id=None):
+    book_id, cover_id = _image_ids(
+        book_id, cover_id, "Book and cover ids must be valid UUIDs."
+    )
     extension = _image_extension(media_type, "cover")
-
-    return f"books/{normalized_id}/covers/{normalized_cover_id}.{extension}"
+    return f"books/{book_id}/covers/{cover_id}.{extension}"
 
 
 def profile_avatar_storage_key(profile_id, media_type, avatar_id=None):
-    """Новый аватар получает собственный ключ, чтобы можно было откатить замену."""
-    try:
-        normalized_profile_id = UUID(str(profile_id))
-        normalized_avatar_id = UUID(str(avatar_id)) if avatar_id else uuid4()
-    except (TypeError, ValueError, AttributeError) as error:
-        raise ValueError("Profile and avatar ids must be valid UUIDs.") from error
-
-    extension = _image_extension(media_type, "avatar")
-
-    return (
-        f"profiles/{normalized_profile_id}/avatars/{normalized_avatar_id}.{extension}"
+    profile_id, avatar_id = _image_ids(
+        profile_id, avatar_id, "Profile and avatar ids must be valid UUIDs."
     )
+    extension = _image_extension(media_type, "avatar")
+    return f"profiles/{profile_id}/avatars/{avatar_id}.{extension}"
 
 
 def article_image_storage_key(session_id, media_type, image_id=None):
-    """Строит ключ изображения независимо от исходного имени файла."""
-    try:
-        normalized_session_id = UUID(str(session_id))
-        normalized_image_id = UUID(str(image_id)) if image_id else uuid4()
-    except (TypeError, ValueError, AttributeError) as error:
-        raise ValueError("Session and image ids must be valid UUIDs.") from error
-
-    extension = _image_extension(media_type, "article")
-    return (
-        f"articles/uploads/{normalized_session_id}/images/"
-        f"{normalized_image_id}.{extension}"
+    session_id, image_id = _image_ids(
+        session_id, image_id, "Session and image ids must be valid UUIDs."
     )
+    extension = _image_extension(media_type, "article")
+    return f"articles/uploads/{session_id}/images/{image_id}.{extension}"
+
+
+def is_missing_object(error):
+    if isinstance(error, ClientError):
+        return error.response.get("Error", {}).get("Code") in {
+            "404",
+            "NoSuchKey",
+            "NotFound",
+        }
+    return isinstance(error, FileNotFoundError)
 
 
 def _validate_key(key):
@@ -223,8 +226,7 @@ class S3KnowledgeStorage:
                 Key=_validate_key(key),
             )
         except ClientError as error:
-            error_code = error.response.get("Error", {}).get("Code")
-            if error_code in {"404", "NoSuchKey", "NotFound"}:
+            if is_missing_object(error):
                 return False
             raise
         return True
@@ -262,6 +264,22 @@ def storage_uploads(storage=None):
         yield upload
     except Exception:
         for key in reversed(attempted):
-            with suppress(Exception):
+            try:
                 storage.delete(key)
+            except Exception as error:
+                if is_missing_object(error):
+                    continue
+                # Транзакция загрузки уже откатилась. Сохраняем задание отдельно,
+                # чтобы при восстановлении хранилища удалить частично записанный файл.
+                from .storage_cleanup import enqueue_storage_cleanup
+
+                try:
+                    with transaction.atomic():
+                        job = enqueue_storage_cleanup(key, "upload_rollback")
+                except Exception:
+                    logger.critical("storage.rollback_queue_failed", exc_info=True)
+                else:
+                    logger.exception(
+                        "storage.rollback_failed", extra={"job_id": job.pk}
+                    )
         raise

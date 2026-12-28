@@ -86,37 +86,33 @@ class LocalKnowledgeStorageTests(SimpleTestCase):
 
 
 class S3KnowledgeStorageTests(SimpleTestCase):
-    def test_saves_reads_checks_and_deletes_object(self):
-        client = InMemoryS3Client()
-        storage = S3KnowledgeStorage(
-            client=client,
-            presign_client=client,
+    def setUp(self):
+        self.s3 = InMemoryS3Client()
+        self.storage = S3KnowledgeStorage(
+            client=self.s3,
+            presign_client=self.s3,
             bucket_name="knowledge-test",
         )
+
+    def test_saves_reads_checks_and_deletes_object(self):
         key = book_storage_key(uuid.uuid4(), "pdf")
 
-        self.assertEqual(storage.save(key, b"pdf content"), key)
-        self.assertTrue(storage.exists(key))
-        with storage.open(key) as stored_file:
+        self.assertEqual(self.storage.save(key, b"pdf content"), key)
+        self.assertTrue(self.storage.exists(key))
+        with self.storage.open(key) as stored_file:
             self.assertEqual(stored_file.read(), b"pdf content")
 
-        storage.delete(key)
-        self.assertFalse(storage.exists(key))
+        self.storage.delete(key)
+        self.assertFalse(self.storage.exists(key))
 
     def test_generates_short_lived_download_url(self):
-        client = InMemoryS3Client()
-        storage = S3KnowledgeStorage(
-            client=client,
-            presign_client=client,
-            bucket_name="knowledge-test",
-        )
         key = book_storage_key(uuid.uuid4(), "epub")
 
-        url = storage.get_presigned_url(key, expires_in=300)
+        url = self.storage.get_presigned_url(key, expires_in=300)
 
         self.assertEqual(url, "https://storage.example.test/presigned-book")
         self.assertEqual(
-            client.presign_calls,
+            self.s3.presign_calls,
             [
                 (
                     "get_object",
@@ -127,17 +123,11 @@ class S3KnowledgeStorageTests(SimpleTestCase):
         )
 
     def test_saves_article_image_content_type(self):
-        client = InMemoryS3Client()
-        storage = S3KnowledgeStorage(
-            client=client,
-            presign_client=client,
-            bucket_name="knowledge-test",
-        )
         key = article_image_storage_key(uuid.uuid4(), "image/png")
 
-        storage.save(key, b"png content", content_type="image/png")
+        self.storage.save(key, b"png content", content_type="image/png")
 
-        self.assertEqual(client.content_types[("knowledge-test", key)], "image/png")
+        self.assertEqual(self.s3.content_types[("knowledge-test", key)], "image/png")
 
     @override_settings(
         S3_ENDPOINT_URL="http://minio:9000",

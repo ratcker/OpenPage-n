@@ -6,7 +6,6 @@ from knowledge.admin_mixins import StorageCleanupAdminMixin
 from .models import PendingRegistration, User
 
 
-# Пользователи в админке
 @admin.register(User)
 class CustomUserAdmin(StorageCleanupAdminMixin, UserAdmin):
     ordering = ("email",)

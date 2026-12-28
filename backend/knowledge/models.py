@@ -10,7 +10,6 @@ def max_publication_year():
     return date.today().year + 1
 
 
-# Профиль пользователя внутри Базы знаний
 class KnowledgeProfile(models.Model):
     public_id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
     user = models.OneToOneField(
@@ -147,7 +146,6 @@ class Book(models.Model):
         return self.title
 
 
-# Книга в личной библиотеке пользователя
 class UserLibraryBook(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

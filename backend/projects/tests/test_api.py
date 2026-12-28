@@ -109,6 +109,15 @@ class ProjectAPITests(APITestCase):
         self.assertFalse(Project.objects.exists())
 
     @patch("projects.services.get_project_state")
+    def test_current_project_takes_priority_over_previous_deletion(self, get_state):
+        self.create_project(subdomain="old", deletion_status="deleted")
+        active = self.create_project()
+        get_state.return_value = {"build_status": None}
+        response = self.client.get(self.url)
+        self.assertEqual([p["id"] for p in response.json()], [str(active.pk)])
+        get_state.assert_called_once_with(active.pk)
+
+    @patch("projects.services.get_project_state")
     def test_list_contains_only_the_current_users_project(self, get_state):
         self.create_project(owner=self.other, subdomain="other")
         self.assertEqual(self.client.get(self.url).json(), [])
