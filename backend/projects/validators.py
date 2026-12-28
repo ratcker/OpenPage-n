@@ -24,7 +24,7 @@ SERVICE = {
 }
 VARIABLE_NAME = {"type": "string", "pattern": r"\A[A-Za-z_][A-Za-z0-9_]*\Z"}
 
-# Структура ProjectConfig из OpenAPI Engine. Hostname берётся из поддомена и домена.
+# В ProjectConfig нет имени хоста. Его собираем из поддомена и базового домена.
 CONFIG_VALIDATOR = Draft202012Validator(
     {
         "type": "object",

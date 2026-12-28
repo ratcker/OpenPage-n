@@ -96,6 +96,7 @@ def _publication_year(value):
 
 
 def _find_cover_item(metadata, manifest):
+    # Сначала ищем явную ссылку или метку обложки, затем пробуем найти её по имени.
     cover_id = None
     for element in metadata:
         if _local_name(element.tag) == "meta" and element.get("name") == "cover":

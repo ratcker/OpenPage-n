@@ -9,7 +9,7 @@ from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 
-from .models import Project
+from projects.models import Project
 
 
 class ProjectTests(TestCase):

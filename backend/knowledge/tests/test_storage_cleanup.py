@@ -9,15 +9,17 @@ from django.db import close_old_connections, connection, transaction
 from django.test import TestCase, TransactionTestCase
 
 from accounts.models import User
-
-from .article_services import delete_article
-from .models import (
+from knowledge.article_services import delete_article
+from knowledge.models import (
     Article,
     ArticleImage,
     ArticleImageUploadSession,
     StorageCleanupJob,
 )
-from .storage_cleanup import enqueue_storage_cleanup, process_storage_cleanup_batch
+from knowledge.storage_cleanup import (
+    enqueue_storage_cleanup,
+    process_storage_cleanup_batch,
+)
 
 
 class RecordingStorage:
@@ -202,6 +204,7 @@ class StorageCleanupConcurrencyTests(TransactionTestCase):
         first.start()
         self.assertTrue(delete_started.wait(timeout=5))
 
+        # Запускаем второй обработчик, пока первый ждёт ответа хранилища.
         second = threading.Thread(target=run_worker)
         second.start()
         second.join(timeout=5)

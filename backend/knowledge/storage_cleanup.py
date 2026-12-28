@@ -87,6 +87,7 @@ def delete_storage_backed_queryset(queryset):
         if not object_ids:
             return 0, {}
 
+        # После каскадного удаления ключи связанных файлов уже не получить.
         keys, reason = _storage_keys_for_delete(model, object_ids)
         for key in dict.fromkeys(key for key in keys if key):
             enqueue_storage_cleanup(key, reason)
@@ -127,6 +128,8 @@ def _claim_pending_jobs(batch_size):
                     skip_locked=connection.features.has_select_for_update_skip_locked
                 )
 
+            # К моменту удаления файлов транзакция уже освободит строки.
+            # Блокировка сеанса PostgreSQL удерживает задание до конца обработки.
             for job in jobs[:batch_size]:
                 if _try_advisory_lock(job.id):
                     claimed.append(job)

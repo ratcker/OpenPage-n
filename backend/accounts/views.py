@@ -570,7 +570,7 @@ class LogoutView(PublicAuthView):
             try:
                 RefreshToken(refresh_value).blacklist()
             except TokenError:
-                # Logout остаётся успешным, даже если cookie уже бесполезна.
+                # Выход должен сработать и с недействительным токеном в cookie.
                 pass
 
         response = Response({"detail": "Вы вышли из аккаунта."})

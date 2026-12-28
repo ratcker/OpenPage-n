@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 
-from .storage import LocalKnowledgeStorage, book_storage_key
+from knowledge.storage import LocalKnowledgeStorage, book_storage_key
 
 
 @override_settings(S3_ENDPOINT_URL="")

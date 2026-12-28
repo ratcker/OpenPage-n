@@ -168,7 +168,7 @@ class ProjectListView(APIView):
             detail = error.message_dict if errors else {"config": error.messages}
             raise ValidationError(detail) from None
         except IntegrityError:
-            # Конкурентный запрос мог занять владельца или поддомен после проверки модели.
+            # После проверки могли создать проект с тем же владельцем или поддоменом.
             if projects.exclude(
                 deletion_status=Project.DeletionStatus.DELETED
             ).exists():

@@ -82,6 +82,7 @@ def create_book(
         cover_key=cover_key,
         **rights,
     )
+    # Внешний блок удалит файлы и при ошибке фиксации транзакции.
     with storage_uploads(storage) as upload, transaction.atomic():
         book.full_clean()
         book.save(force_insert=True)

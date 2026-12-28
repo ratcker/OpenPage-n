@@ -20,15 +20,15 @@ from django.test import (
 from django.urls import reverse
 from django.utils import timezone
 
-from .engine_api import (
+from projects.engine_api import (
     EngineAPIError,
     EngineNotFound,
     delete_project,
     get_project_deletion,
     purge_project,
 )
-from .models import DeploymentApproval, Project
-from .services import (
+from projects.models import DeploymentApproval, Project
+from projects.services import (
     refresh_project_deletion,
     request_project_deletion,
     retry_registration,
@@ -491,7 +491,7 @@ class ReconcileDeletionTests(TransactionTestCase):
         purge.assert_called_once_with(self.project.pk)
         self.assertEqual(DeploymentApproval.objects.count(), 2)
         self.assertEqual(Project.objects.count(), 2)
-        # Повторный запрос использует состояние БД после сбоя, включая старые deleted.
+        # После сбоя очередь переходит к следующему проекту со статусом deleted.
         self.assertEqual(self.reconcile().status_code, 200)
         self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
         self.assertFalse(DeploymentApproval.objects.filter(project=other).exists())

@@ -20,11 +20,10 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import PendingRegistration, User
+from core.models import CacheEntry
+from core.throttles import LoginIPThrottle
 from knowledge.models import ArticleImageUploadSession, Book, KnowledgeProfile
-from knowledge.test_helpers import make_epub
-
-from .models import CacheEntry
-from .throttles import LoginIPThrottle
+from knowledge.tests.helpers import make_epub
 
 
 @contextmanager
@@ -37,6 +36,7 @@ def throttle_settings(**rates):
     try:
         with (
             override_settings(REST_FRAMEWORK=rest_framework),
+            # DRF запоминает лимиты при импорте. Меняем их и в самом классе.
             patch.object(
                 SimpleRateThrottle,
                 "THROTTLE_RATES",

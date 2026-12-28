@@ -12,7 +12,7 @@ from .storage import LOCAL_STORAGE_URL_SALT, LocalKnowledgeStorage
 
 
 def _byte_range(value, size):
-    # Неизвестные форматы и multipart Range обслуживаем как обычный GET.
+    # При неизвестном формате или нескольких диапазонах в Range отдаём весь файл.
     match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
     if not match or not any(match.groups()):
         return None

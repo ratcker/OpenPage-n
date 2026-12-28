@@ -20,6 +20,7 @@ class EmailRateThrottle(SimpleRateThrottle):
         if not isinstance(email, str) or not email.strip():
             return None
 
+        # Регистр не влияет на лимит, а сам адрес не попадает в ключ кеша.
         normalized = email.strip().casefold().encode()
         digest = hmac.new(
             settings.SECRET_KEY.encode(),

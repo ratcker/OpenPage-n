@@ -53,7 +53,7 @@ class OptionalMetadataSerializer(serializers.Serializer):
     )
 
 
-# Публичные metadata книги без данных загрузившего пользователя и storage.
+# Скрываем ключи хранилища и данные того, кто загрузил книгу.
 class BookSerializer(serializers.ModelSerializer):
     cover_url = serializers.SerializerMethodField()
     can_edit = serializers.SerializerMethodField()

@@ -129,6 +129,7 @@ def _request(method, path, statuses, body=None):
                     raise EngineAPIError(f"Engine API вернул HTTP {http_status}.")
                 if http_status == 204:
                     return http_status, None
+                # Дополнительный байт позволяет заметить превышение лимита.
                 data = response.read(MAX_RESPONSE_BYTES + 1)
     except TimeoutError:
         raise EngineAPIError("Истекло время ожидания Engine API.") from None

@@ -112,7 +112,7 @@ if not DEBUG:
 # Локальное хранилище файлов приложений
 MEDIA_ROOT = Path(os.environ.get("DJANGO_MEDIA_ROOT", BASE_DIR / "media"))
 
-# S3-compatible storage используется при заданном внутреннем endpoint.
+# Если задан внутренний адрес S3, используем объектное хранилище.
 S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
 S3_PUBLIC_ENDPOINT_URL = os.environ.get("S3_PUBLIC_ENDPOINT_URL", S3_ENDPOINT_URL)
 S3_BUCKET_NAME = os.environ.get("S3_BUCKET_NAME", "")
@@ -164,7 +164,7 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": ("django.contrib.auth.password_validation.NumericPasswordValidator")},
 ]
 
-# Email
+# Отправка почты и подтверждение регистрации
 EMAIL_BACKEND = os.environ.get(
     "DJANGO_EMAIL_BACKEND",
     "django.core.mail.backends.console.EmailBackend",
@@ -185,7 +185,7 @@ REGISTRATION_CODE_TTL = timedelta(
 REGISTRATION_RESEND_COOLDOWN = timedelta(seconds=60)
 REGISTRATION_MAX_ATTEMPTS = 5
 
-# API
+# Настройки API
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_AUTHENTICATION_CLASSES": (
@@ -249,7 +249,7 @@ SPECTACULAR_SETTINGS = {
     "SWAGGER_UI_FAVICON_HREF": "/static/openpage/mark.svg",
 }
 
-# JWT
+# Настройки JWT
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=30),

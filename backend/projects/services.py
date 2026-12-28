@@ -131,7 +131,7 @@ def sync_project(project):
         try:
             state = get_project_state(project.pk)
         except EngineNotFound:
-            # После ручного purge /state исчезает. Нужна квитанция /deletion.
+            # После ручной очистки статус доступен только через /deletion.
             pass
         except EngineAPIError:
             return
@@ -150,8 +150,8 @@ def _save_project_deletion(project, status):
     states = Project.DeletionStatus
     row = Project.objects.filter(pk=project.pk)
     if status in (states.DELETING, states.DELETED):
-        # До подтверждения purge проект занимает слот, даже если Engine уже
-        # завершил очистку. Сбой между двумя БД оставляет задание для повтора.
+        # До подтверждения очистки сохраняем запись о проекте. Если связь с Engine
+        # прервётся, по этой записи можно будет повторить запрос.
         row.filter(deletion_status=states.ACTIVE).update(
             deletion_status=states.DELETING,
             deletion_requested_at=None,
@@ -190,7 +190,7 @@ def reconcile_project_deletion():
         now = timezone.now()
         pending.filter(pk=project.pk).update(updated_at=now)
         status = refresh_project_deletion(project)
-        # Ранний active может опередить DELETE. Не снимаем и более новый запрос.
+        # Ждём истечения тайм-аута. Ответ active мог опередить обработку DELETE.
         if status == states.ACTIVE:
             pending.filter(
                 pk=project.pk,

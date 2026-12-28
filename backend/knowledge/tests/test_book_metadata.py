@@ -15,12 +15,16 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User
+from knowledge.epub import InvalidEpubError, extract_epub_metadata
+from knowledge.models import Book, KnowledgeProfile, StorageCleanupJob, UserLibraryBook
+from knowledge.services import create_book, update_book_metadata
+from knowledge.storage import (
+    LocalKnowledgeStorage,
+    book_cover_storage_key,
+    book_storage_key,
+)
 
-from .epub import InvalidEpubError, extract_epub_metadata
-from .models import Book, KnowledgeProfile, StorageCleanupJob, UserLibraryBook
-from .services import create_book, update_book_metadata
-from .storage import LocalKnowledgeStorage, book_cover_storage_key, book_storage_key
-from .test_helpers import make_epub, make_pdf
+from .helpers import make_epub, make_pdf
 
 JPEG = b"\xff\xd8\xff\xe0test-cover"
 PNG = b"\x89PNG\r\n\x1a\ntest-cover"

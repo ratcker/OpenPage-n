@@ -8,10 +8,11 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
-from .engine_api import EngineAPIError, EngineRegistrationError
-from .models import Project
-from .sealing import SecretEncryptionError
-from .test_registration import POSTGRESQL_CIPHERTEXT, RUNTIME_CIPHERTEXT
+from projects.engine_api import EngineAPIError, EngineRegistrationError
+from projects.models import Project
+from projects.sealing import SecretEncryptionError
+
+from .fixtures import POSTGRESQL_CIPHERTEXT, RUNTIME_CIPHERTEXT
 
 PROJECT_FIELDS = {
     "id",
@@ -374,71 +375,3 @@ class ProjectSchemaTests(SimpleTestCase):
         self.assertEqual(
             components["DeletionStatusEnum"]["enum"], ["active", "deleting", "deleted"]
         )
-
-
-@override_settings(
-    ENGINE_API_URL="http://engine:4444", ENGINE_PLATFORM_TOKEN="test-only"
-)
-class ProjectBuildTests(APITestCase):
-    def setUp(self):
-        self.owner = get_user_model().objects.create_user(
-            email="build@example.org", name="Dev"
-        )
-        self.project = Project.objects.create(
-            name="Build",
-            owner=self.owner,
-            subdomain="build",
-            repo_url="https://example.org/repo",
-            config={},
-            registration_status="registered",
-        )
-        self.url = reverse("project_builds", args=[self.project.pk])
-        self.client.force_authenticate(self.owner)
-        self.body = {
-            "observed_revision": 2,
-            "config_revision": 3,
-            "last_build_id": None,
-        }
-
-    @patch("projects.engine_api._request")
-    def test_owner_only(self, call):
-        self.client.force_authenticate(None)
-        self.assertEqual(self.client.get(self.url).status_code, 401)
-        self.client.force_authenticate(
-            get_user_model().objects.create_user(
-                email="other@example.org", name="Other"
-            )
-        )
-        self.assertEqual(self.client.get(self.url).status_code, 404)
-        self.assertEqual(
-            self.client.post(self.url, self.body, format="json").status_code, 404
-        )
-        self.client.force_authenticate(self.owner)
-        Project.objects.filter(pk=self.project.pk).update(deletion_status="deleting")
-        self.assertEqual(
-            self.client.post(self.url, self.body, format="json").status_code, 404
-        )
-        call.assert_not_called()
-
-    @patch("projects.engine_api._request")
-    def test_history_and_revision_check(self, call):
-        call.return_value = (
-            200,
-            {"id": str(self.project.pk), "builds": [], **self.body},
-        )
-        response = self.client.get(self.url)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("no-store", response["Cache-Control"])
-        call.return_value = (409, {})
-        self.assertEqual(
-            self.client.post(self.url, self.body, format="json").status_code, 409
-        )
-        call.return_value = (202, {"id": str(self.project.pk)})
-        self.assertEqual(
-            self.client.post(
-                self.url, {**self.body, "config": {"ignored": True}}, format="json"
-            ).status_code,
-            202,
-        )
-        self.assertEqual(json.loads(call.call_args.args[3]), self.body)
-        self.assertEqual(self.client.post(self.url, {}, format="json").status_code, 400)

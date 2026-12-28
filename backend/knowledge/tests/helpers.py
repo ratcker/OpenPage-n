@@ -10,6 +10,7 @@ def make_pdf():
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
     )
     content = bytearray(header)
+    # В xref смещения заданы в байтах, а номер 0 зарезервирован.
     offsets = [0]
     for number, body in enumerate(objects, start=1):
         offsets.append(len(content))

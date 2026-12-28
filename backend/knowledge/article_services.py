@@ -123,6 +123,7 @@ def delete_abandoned_upload_session(*, session, cutoff, storage=None):
 
     with transaction.atomic():
         try:
+            # С момента отбора на очистку сессию могли привязать к статье.
             session = ArticleImageUploadSession.objects.select_for_update().get(
                 id=session.id
             )

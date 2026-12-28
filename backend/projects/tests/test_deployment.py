@@ -8,9 +8,10 @@ from django.db import IntegrityError, transaction
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
-from .engine_api import EngineAPIError
-from .models import DeploymentApproval, Project
-from .test_registration import POSTGRESQL_CIPHERTEXT
+from projects.engine_api import EngineAPIError
+from projects.models import DeploymentApproval, Project
+
+from .fixtures import POSTGRESQL_CIPHERTEXT
 
 SHA = "a" * 40
 NEW_SHA = "b" * 40
