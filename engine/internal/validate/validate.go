@@ -1,4 +1,4 @@
-// Package validate defines the input formats shared by the Engine services.
+// Package validate проверяет общие для сервисов движка форматы данных.
 package validate
 
 import (
@@ -41,7 +41,7 @@ func RepositoryURL(raw string) bool {
 	return Hostname(host) && !strings.HasSuffix(strings.ToLower(host), ".localhost") && net.ParseIP(host) == nil
 }
 
-// Sealed Secrets prefixes the RSA-wrapped key with its length and appends a GCM tag.
+// В Sealed Secrets перед зашифрованным ключом записана его длина, в конце сообщения — тег GCM.
 func SealedValue(value string) bool {
 	data, err := base64.StdEncoding.Strict().DecodeString(value)
 	if err != nil || len(data) < 2 {

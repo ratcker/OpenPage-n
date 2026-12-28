@@ -8,8 +8,8 @@ import (
 	"net/http"
 )
 
-// A single statement gives the UI a consistent revision and compare-and-swap token.
-// Never project the config snapshot (which can contain application secrets).
+// Получаем ревизию и ID последней сборки одним запросом, чтобы они не разошлись.
+// Снимок конфигурации не выдаём, в нём могут быть секреты приложения.
 func (a api) history(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
@@ -79,7 +79,7 @@ func enqueue(ctx context.Context, db *sql.DB, id string, input rebuildRequest) (
 	if err != nil {
 		return "", err
 	}
-	// Serialize manual and automatic retries with observation, claim and publication.
+	// Повторные сборки берут ту же блокировку, что и регистрация изменений, выдача сборки и публикация.
 	var last *string
 	var seq int
 	var status string

@@ -27,8 +27,8 @@ const (
 	sourceDir     = workspace + "/repo"
 )
 
-// Keep the Git database outside the shared build context. Pass user-supplied
-// paths as positional arguments, never interpolate them into the script.
+// Каталог Git оставляем вне контекста сборки. Пути передаём аргументами,
+// чтобы оболочка не исполняла их как часть скрипта.
 const checkoutSource = `
 mkdir repo
 cd repo
@@ -59,9 +59,8 @@ func checkLocalRegistry(registry string) error {
 	return nil
 }
 
-// The Compose registry is reachable from the k3s node, but its service name
-// belongs to Docker DNS. Resolve it only on creation so cleanup also works
-// after the registry container is recreated at a different address.
+// Имя реестра доступно только внутри сети Docker. Узнаём адрес при создании Pod,
+// чтобы смена IP реестра не помешала очистке.
 func addRegistryAlias(ctx context.Context, pod *unstructured.Unstructured, registry string) error {
 	host, _, err := net.SplitHostPort(registry)
 	if err != nil {
@@ -81,7 +80,7 @@ func addRegistryAlias(ctx context.Context, pod *unstructured.Unstructured, regis
 
 func localBuildPod(b *build, service string) *unstructured.Unstructured {
 	config := b.Config.Services[service]
-	// Kubernetes expands $(VAR) and $$ in container arguments.
+	// Kubernetes раскрывает $(VAR) и $$ даже в аргументах контейнера.
 	escape := func(value string) string { return strings.ReplaceAll(value, "$", "$$") }
 	mount := map[string]any{"name": "source", "mountPath": workspace}
 	checkout := map[string]any{
@@ -137,11 +136,11 @@ func localBuildPod(b *build, service string) *unstructured.Unstructured {
 	return pod
 }
 
-// Ignore defaults added by the scheduler and kubelet, but require the same
-// checkout, builder and outputs before reading or deleting an existing Pod.
+// При проверке Pod сравниваем команды и параметры сборки. Поля, которые
+// планировщик и kubelet добавляют по умолчанию, могут отличаться.
 func verifyPodSpec(pod, expected *unstructured.Unstructured) error {
-	// Allow cleanup across the upgrade. A legacy builder result can never
-	// pass localPodResult: only the scanner may attest a successful digest.
+	// Старый Pod можно удалить после обновления. Подтвердить digest в localPodResult
+	// может только сканер, поэтому результат старого сборщика не засчитывается.
 	if legacyBuilder(pod) {
 		expected = expected.DeepCopy()
 		spec := expected.Object["spec"].(map[string]any)

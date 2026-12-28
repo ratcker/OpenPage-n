@@ -9,7 +9,7 @@ import (
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
 )
 
-// MatchesRemote compares the full project directory in the fetched branch tip.
+// MatchesRemote сверяет весь каталог проекта с последним коммитом удалённой ветки.
 func (w *Writer) MatchesRemote(ctx context.Context, projectID string, manifests []generator.Manifest) (bool, error) {
 	projectID = strings.ToLower(projectID)
 	files, err := projectFiles(projectID, manifests)

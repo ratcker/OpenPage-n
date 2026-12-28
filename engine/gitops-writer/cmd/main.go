@@ -4,16 +4,19 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
 	"github.com/ratcker/OpenPage-n/engine/gitops-writer"
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	"github.com/ratcker/OpenPage-n/engine/manifest-generator"
 )
 
 func main() {
+	logging.Setup("gitops-writer", os.Stderr)
 	var config gitopswriter.Config
 	dir := flag.String("dir", "", "каталог с release.yaml")
 	flag.StringVar(&config.LocalPath, "repo-dir", "", "путь к отдельной рабочей копии GitOps")
@@ -31,7 +34,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err := run(*dir, config); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		slog.Error("Не удалось синхронизировать проект с GitOps", "error", err)
 		os.Exit(1)
 	}
 }

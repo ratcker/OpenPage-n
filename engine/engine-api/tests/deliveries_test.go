@@ -105,7 +105,7 @@ func TestDeliveryCreationIsAtomicAndUsesObservedRevision(t *testing.T) {
 	}
 	readDelivery(t, patchDelivery(h, d.ID, `{"status":"superseded","attempt":0}`), 200)
 
-	// Return to the same SHA while the next build is running, then finish that build.
+	// Возвращаемся к исходному SHA, пока идёт следующая сборка, затем завершаем её.
 	b = readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
 	expectStatus(t, postObservation(h, projectID, shaB, 2, shaA), 200)
 	expectStatus(t, request(h, "PATCH", buildsPath+"/"+b.ID, ciTestToken, fmt.Sprintf(
@@ -264,7 +264,7 @@ func TestConcurrentDeliveryStartsAndOutcomesAfterHeadChange(t *testing.T) {
 	h := testHandler(db)
 	a, b := createTwoDeliveries(t, h)
 
-	// Give both deliveries the same timestamps to exercise the ID tie-breaker.
+	// При одинаковом времени доставки должны упорядочиваться по ID.
 	deliverySQL(t, db, "UPDATE deliveries SET next_attempt_at = '2000-01-01', created_at = '2000-01-01'")
 	ordered := listScheduler(t, h)
 	ids := []string{a.ID, b.ID}

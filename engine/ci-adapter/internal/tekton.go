@@ -120,7 +120,7 @@ func normalizeRunSpec(spec map[string]any) {
 		}
 	}
 
-	// Tekton can serialize zero-valued fields of the embedded PVC as empty objects.
+	// Tekton может записать незаполненные поля встроенного PVC как пустые объекты.
 	workspaces, _ := spec["workspaces"].([]any)
 	for _, item := range workspaces {
 		workspace, _ := item.(map[string]any)
@@ -134,7 +134,7 @@ func normalizeRunSpec(spec map[string]any) {
 		}
 	}
 
-	// Tekton uses spec.status for controls such as cancellation.
+	// Через spec.status Tekton принимает команды управления, в том числе отмену.
 	delete(spec, "status")
 	if spec["managedBy"] == "tekton.dev/pipeline" {
 		delete(spec, "managedBy")

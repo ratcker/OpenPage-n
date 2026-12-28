@@ -127,7 +127,7 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 func claimBuild(ctx context.Context, db *sql.DB) (claimedBuild, error) {
-	// Expire only logs, in bounded batches during normal queue polling.
+	// При опросе очереди удаляем старые логи небольшими порциями. Историю сборок сохраняем.
 	if _, err := db.ExecContext(ctx, `
         UPDATE builds SET diagnostics = '{}' WHERE id IN (
             SELECT id FROM builds
@@ -242,7 +242,7 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 		return build, err
 	}
 	if build.Status == "failed" {
-		// A new ID gives the next attempt fresh resource names, tags and cleanup state.
+		// Новый ID отделяет ресурсы, теги и состояние очистки от предыдущей попытки.
 		_, err = tx.ExecContext(ctx, `
             INSERT INTO builds (id, source_event_id, project_id, status, config_revision,
                                 config_snapshot, sequence, attempt, ready_at)

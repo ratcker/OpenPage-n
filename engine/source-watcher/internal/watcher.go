@@ -39,26 +39,34 @@ func Run(ctx context.Context, api *Client, interval, gitTimeout time.Duration, o
 }
 
 func poll(ctx context.Context, api *Client, gitTimeout time.Duration, logger *slog.Logger) error {
+	start := time.Now()
 	projects, err := api.projects(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			logger.Error("could not list projects", "error", err)
+			logger.Error("Не удалось получить список проектов", "error", err)
 		}
 		return err
 	}
 
 	var firstErr error
+	failed := 0
 	for _, p := range projects {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := checkProject(ctx, api, p, gitTimeout, logger); err != nil && ctx.Err() == nil {
-			logger.Error("project check failed", "project_id", p.ID, "error", err)
+		projectLog := logger
+		if validate.UUID(p.ID) {
+			projectLog = logger.With("project_id", p.ID)
+		}
+		if err := checkProject(ctx, api, p, gitTimeout, projectLog); err != nil && ctx.Err() == nil {
+			failed++
+			projectLog.Error("Не удалось проверить проект", "error", err)
 			if firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
+	logger.Debug("Обход завершён", "projects", len(projects), "failed", failed, "duration", time.Since(start))
 	return firstErr
 }
 
@@ -79,15 +87,17 @@ func checkProject(ctx context.Context, api *Client, p project, gitTimeout time.D
 	if p.ObservedSHA != nil && sha == *p.ObservedSHA {
 		return nil
 	}
+	// При конфликте ревизий дождёмся нового обхода. Событие фиксируем только после ответа API.
 	if err := api.observe(ctx, p, sha); err != nil {
 		return fmt.Errorf("send observation: %w", err)
 	}
 
+	logger = logger.With("sha", sha, "previous_revision", *p.ObservedRevision)
 	if p.ObservedSHA == nil {
-		logger.Info("initial", "project_id", p.ID, "sha", sha)
+		logger.Info("Зафиксирована первая ревизия", "event", "initial")
 	} else {
-		logger.Info("changed", "project_id", p.ID, "previous_sha", *p.ObservedSHA,
-			"sha", sha, "detected_at", time.Now().Format(time.RFC3339))
+		logger.Info("Ветка обновлена", "event", "changed", "previous_sha", *p.ObservedSHA,
+			"detected_at", time.Now().Format(time.RFC3339))
 	}
 	return nil
 }

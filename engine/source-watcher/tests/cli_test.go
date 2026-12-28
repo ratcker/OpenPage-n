@@ -30,6 +30,7 @@ func TestCLI(t *testing.T) {
 		}))
 		defer server.Close()
 		t.Setenv("ENGINE_API_URL", server.URL)
+		t.Setenv("ENGINE_LOG_LEVEL", "debug")
 		t.Setenv("ENGINE_WATCHER_TOKEN", testToken)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -38,6 +39,9 @@ func TestCLI(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "interval=45s timeout=5s once=true") {
 			t.Fatalf("one-time check failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "level=DEBUG") || !strings.Contains(string(out), "projects=0 failed=0") || strings.Contains(string(out), testToken) {
+			t.Error("expected a debug summary without the API token")
 		}
 	})
 

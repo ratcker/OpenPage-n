@@ -74,7 +74,7 @@ func TestWriterPreservesInterruptedCheckout(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("remote match from interrupted writer: %t, %v", ok, err)
 			}
-			// A no-op publication still needs to recover from the unusable checkout.
+			// Даже если публиковать нечего, повреждённая рабочая копия не должна мешать проверке.
 			if err := w.Write(testContext(t), projectID, expected); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +97,7 @@ func TestWriterPreservesInterruptedCheckout(t *testing.T) {
 	}
 }
 
-// Build Git objects in a temporary fixture without invoking commit or push.
+// Создаём объекты во временном репозитории без commit и push.
 func readOnlyRepository(t *testing.T) (gitopswriter.Config, []generator.Manifest) {
 	t.Helper()
 	dir := t.TempDir()

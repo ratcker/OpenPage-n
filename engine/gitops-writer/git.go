@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,6 +115,7 @@ func (w *Writer) publish(ctx context.Context, projectID, message string) error {
 		return err
 	}
 	if _, err := w.git(ctx, repo, "diff", "--cached", "--quiet", "--", path); err == nil {
+		slog.Info("Манифесты в GitOps уже актуальны", "project_id", projectID)
 		return nil
 	} else {
 		var exit *exec.ExitError
@@ -126,6 +128,9 @@ func (w *Writer) publish(ctx context.Context, projectID, message string) error {
 	}
 	_, err := w.git(ctx, repo, "push", "--no-follow-tags", "--recurse-submodules=no",
 		"origin", "HEAD:refs/heads/"+w.config.Branch)
+	if err == nil {
+		slog.Info("Изменения отправлены в GitOps", "project_id", projectID)
+	}
 	return err
 }
 

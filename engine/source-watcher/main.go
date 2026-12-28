@@ -2,19 +2,20 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	watcher "github.com/ratcker/OpenPage-n/engine/source-watcher/internal"
 )
 
 func main() {
+	logging.Setup("source-watcher", os.Stdout)
 	config, err := parseCLI(os.Args[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		slog.Error("Неверные параметры запуска", "error", err)
 		os.Exit(2)
 	}
 
@@ -24,18 +25,17 @@ func main() {
 	}
 	api, err := watcher.NewClient(apiURL, os.Getenv("ENGINE_WATCHER_TOKEN"))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		slog.Error("Не удалось настроить клиент Engine API", "error", err)
 		os.Exit(2)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	logger.Info("starting", "interval", config.interval, "timeout", config.timeout, "once", config.once)
+	logger := slog.Default()
+	logger.Info("Запуск наблюдения за проектами", "interval", config.interval, "timeout", config.timeout, "once", config.once)
 	if err := watcher.Run(ctx, api, config.interval, config.timeout, config.once, logger); err != nil {
-		logger.Error("stopped with error", "error", err)
 		os.Exit(1)
 	}
-	logger.Info("stopped")
+	logger.Info("Наблюдение остановлено")
 }

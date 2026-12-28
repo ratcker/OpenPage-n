@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,8 +38,12 @@ func (w *Writer) DeleteProject(ctx context.Context, projectID string) error {
 		return err
 	}
 	entry, err := isolated.gitOutput(ctx, repo, "ls-tree", "-z", "HEAD", "--", path)
-	if err != nil || len(entry) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(entry) == 0 {
+		slog.Info("Проект уже отсутствует в GitOps", "project_id", projectID)
+		return nil
 	}
 	if !bytes.HasPrefix(entry, []byte("040000 tree ")) {
 		return errors.New("the project path in GitOps is not a directory")
@@ -56,5 +61,6 @@ func (w *Writer) DeleteProject(ctx context.Context, projectID string) error {
 	if err != nil || len(entry) != 0 {
 		return errors.Join(pushErr, err, errors.New("remote project removal was not confirmed"))
 	}
+	slog.Info("Удаление проекта из GitOps подтверждено", "project_id", projectID)
 	return nil
 }

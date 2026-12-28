@@ -16,8 +16,8 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// localCluster publishes the same approved snapshots as GitOps, directly to the
-// disposable K3s cluster. It must only be configured with the local kubeconfig.
+// localCluster применяет одобренные манифесты напрямую в тестовом K3s.
+// Для него подходит только локальный kubeconfig.
 type localCluster struct {
 	client dynamic.Interface
 }
@@ -78,7 +78,7 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 		if !known || obj.GetAPIVersion() != resource.GroupVersion().String() || obj.GetNamespace() != namespace {
 			return release, errors.New("unexpected local manifest type or namespace")
 		}
-		// Hash the actual K3s spec before Kubernetes fills defaulted fields.
+		// Вычисляем хеш до того, как Kubernetes заполнит поля по умолчанию.
 		spec, err := obj.MarshalJSON()
 		if err != nil {
 			return release, errors.New("cannot serialize local resource")
@@ -97,8 +97,7 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 	return release, nil
 }
 
-// The chart sends each prefix unchanged to a single Service. Preserve the path,
-// host and port when using Traefik instead of the production Gateway.
+// При замене Gateway на Traefik сохраняем хост, порт и путь без переписывания префикса.
 func localIngress(route *unstructured.Unstructured) error {
 	hosts, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
@@ -161,8 +160,8 @@ func (c localCluster) MatchesRemote(ctx context.Context, id string, manifests []
 	return c.reconcile(ctx, id, manifests, false)
 }
 
-// Replays after an interrupted apply must check the full set, including
-// resources removed from a previous snapshot. Only prune our own objects.
+// После прерванного обновления проверяем весь набор, включая устаревшие ресурсы.
+// Удалять можно только объекты этого проекта.
 func (c localCluster) reconcile(ctx context.Context, id string, manifests []generator.Manifest, apply bool) (bool, error) {
 	release, err := localManifests(id, manifests)
 	if err != nil {
@@ -213,7 +212,7 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 				continue
 			}
 			if kind == "PersistentVolumeClaim" {
-				continue // Keep data until the project itself is deleted.
+				continue // Том с данными сохраняем до удаления проекта.
 			}
 			if !apply {
 				return false, nil
@@ -237,8 +236,7 @@ func (c localCluster) runStep(ctx context.Context, id, step string) (bool, error
 	}
 	switch step {
 	case "gitops", "argocd", "ghcr":
-		// None of these external services participate in a local release.
-		// Local registry data lives in the development stack's volume.
+		// Локальный релиз обходится без внешних сервисов. Образы хранятся в томе реестра.
 		return true, nil
 	case "namespace":
 		ns, err := c.namespace(ctx, id)

@@ -6,10 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 // Render рендерит локальный chart по подготовленным values в формате YAML или JSON.
@@ -32,6 +37,7 @@ func Render(ctx context.Context, chartDir, release, namespace string, values []b
 	cmd := exec.CommandContext(ctx, "helm", "template", "--dry-run=client",
 		"--namespace", namespace, "--values", "-", "--", release, dir)
 	cmd.Stdin = bytes.NewReader(values)
+	start := time.Now()
 	output, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -43,7 +49,16 @@ func Render(ctx context.Context, chartDir, release, namespace string, values []b
 		}
 		return nil, fmt.Errorf("helm template: %w", err)
 	}
-	return splitManifests(output)
+	manifests, err := splitManifests(output)
+	if err != nil {
+		return nil, err
+	}
+	logger := slog.Default()
+	if id, ok := strings.CutPrefix(namespace, "openpage-"); ok && validate.UUID(id) {
+		logger = logger.With("project_id", id)
+	}
+	logger.Info("Helm подготовил манифесты", "manifests", len(manifests), "duration", time.Since(start))
+	return manifests, nil
 }
 
 func splitManifests(output []byte) ([]Manifest, error) {

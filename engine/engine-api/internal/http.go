@@ -18,8 +18,6 @@ import (
 
 const dbTimeout = 5 * time.Second
 
-var ()
-
 type api struct {
 	db *sql.DB
 }
@@ -28,27 +26,71 @@ type api struct {
 func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken string, docsEnabled bool) http.Handler {
 	a := api{db: db}
 	mux := http.NewServeMux()
-	mux.Handle("POST /internal/v1/projects", serviceAuth(platformToken, a.createProject))
-	mux.Handle("DELETE /internal/v1/projects/{id}", serviceAuth(platformToken, withID(a.deleteProject)))
-	mux.Handle("POST /internal/v1/projects/{id}/purge", serviceAuth(platformToken, withID(a.purgeProject)))
-	mux.Handle("GET /internal/v1/projects/{id}/deletion", serviceAuth(platformToken, withID(a.projectDeletion)))
-	mux.Handle("GET /internal/v1/projects/{id}/builds", serviceAuth(platformToken, withID(a.history)))
-	mux.Handle("POST /internal/v1/projects/{id}/builds", serviceAuth(platformToken, withID(a.rebuild)))
-	mux.Handle("GET /internal/v1/projects/{id}/state", serviceAuth(platformToken, withID(a.projectState)))
-	mux.Handle("PUT /internal/v1/projects/{id}/config", serviceAuth(platformToken, withID(a.configureProject)))
-	mux.Handle("GET /internal/v1/watcher/projects", serviceAuth(watcherToken, a.listProjects))
-	mux.Handle("POST /internal/v1/watcher/projects/{id}/observations", serviceAuth(watcherToken, withID(a.observe)))
-	mux.Handle("POST /internal/v1/ci/builds/claim", serviceAuth(ciToken, a.buildHandler(claimBuild)))
-	mux.Handle("GET /internal/v1/ci/builds/running", serviceAuth(ciToken, a.buildHandler(findRunningBuild)))
-	mux.Handle("PATCH /internal/v1/ci/builds/{id}", serviceAuth(ciToken, withID(a.patchBuild)))
-	mux.Handle("GET /internal/v1/scheduler/deliveries", serviceAuth(schedulerToken, a.schedulerDeliveries))
-	mux.Handle("PATCH /internal/v1/scheduler/deliveries/{id}", serviceAuth(schedulerToken, withID(a.patchDelivery)))
-	mux.Handle("GET /internal/v1/scheduler/deletions", serviceAuth(schedulerToken, a.schedulerDeletions))
-	mux.Handle("PATCH /internal/v1/scheduler/deletions/{id}", serviceAuth(schedulerToken, withID(a.patchDeletion)))
+	handle := func(pattern, token string, handler http.HandlerFunc) {
+		mux.Handle(pattern, logRequest(pattern, serviceAuth(token, handler)))
+	}
+	handle("POST /internal/v1/projects", platformToken, a.createProject)
+	handle("DELETE /internal/v1/projects/{id}", platformToken, withID(a.deleteProject))
+	handle("POST /internal/v1/projects/{id}/purge", platformToken, withID(a.purgeProject))
+	handle("GET /internal/v1/projects/{id}/deletion", platformToken, withID(a.projectDeletion))
+	handle("GET /internal/v1/projects/{id}/builds", platformToken, withID(a.history))
+	handle("POST /internal/v1/projects/{id}/builds", platformToken, withID(a.rebuild))
+	handle("GET /internal/v1/projects/{id}/state", platformToken, withID(a.projectState))
+	handle("PUT /internal/v1/projects/{id}/config", platformToken, withID(a.configureProject))
+	handle("GET /internal/v1/watcher/projects", watcherToken, a.listProjects)
+	handle("POST /internal/v1/watcher/projects/{id}/observations", watcherToken, withID(a.observe))
+	handle("POST /internal/v1/ci/builds/claim", ciToken, a.buildHandler(claimBuild))
+	handle("GET /internal/v1/ci/builds/running", ciToken, a.buildHandler(findRunningBuild))
+	handle("PATCH /internal/v1/ci/builds/{id}", ciToken, withID(a.patchBuild))
+	handle("GET /internal/v1/scheduler/deliveries", schedulerToken, a.schedulerDeliveries)
+	handle("PATCH /internal/v1/scheduler/deliveries/{id}", schedulerToken, withID(a.patchDelivery))
+	handle("GET /internal/v1/scheduler/deletions", schedulerToken, a.schedulerDeletions)
+	handle("PATCH /internal/v1/scheduler/deletions/{id}", schedulerToken, withID(a.patchDeletion))
 	if docsEnabled {
 		registerDocs(mux)
 	}
 	return mux
+}
+
+type responseStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *responseStatus) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func logRequest(pattern string, next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		resp := &responseStatus{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(resp, r)
+
+		level := slog.LevelInfo
+		switch {
+		case resp.status >= 500:
+			level = slog.LevelError
+		case resp.status >= 400:
+			level = slog.LevelWarn
+		case r.Method == http.MethodGet || r.Method == http.MethodHead,
+			r.Method == http.MethodPost && resp.status == http.StatusNoContent:
+			// Чтение состояния и пустые ответы очереди оставляем для отладки.
+			level = slog.LevelDebug
+		}
+
+		// В URL и теле запроса могут оказаться секреты. Пишем шаблон маршрута и проверенный UUID.
+		logger := slog.Default()
+		if !logger.Enabled(r.Context(), level) {
+			return
+		}
+		if id := strings.ToLower(r.PathValue("id")); validate.UUID(id) {
+			logger = logger.With("id", id)
+		}
+		logger.Log(r.Context(), level, "Запрос обработан", "route", pattern,
+			"status", resp.status, "duration", time.Since(start))
+	}
 }
 
 func withID(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
@@ -200,7 +242,6 @@ func writeResult(w http.ResponseWriter, status int, value any, err error) {
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusServiceUnavailable, "database request timed out")
 	default:
-		slog.Error("database request failed")
 		writeError(w, http.StatusInternalServerError, "database request failed")
 	}
 }

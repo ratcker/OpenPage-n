@@ -134,7 +134,7 @@ printf '%s\trefs/heads/openpage\n' "$(cat "$0.sha")"`)
 		t.Fatalf("polling did not complete: %v\n%s", ctx.Err(), logs.String())
 	}
 	out := logs.String()
-	if strings.Count(out, "msg=initial") != 1 || strings.Count(out, "msg=changed") != 3 ||
+	if strings.Count(out, "event=initial") != 1 || strings.Count(out, "event=changed") != 3 ||
 		!strings.Contains(out, "HTTP 409") || strings.Contains(out, "sha="+c) {
 		t.Fatalf("unexpected log after conflict:\n%s", out)
 	}
@@ -181,12 +181,12 @@ printf '%s\trefs/heads/openpage\n' `+testSHA)
 		t.Errorf("observations = %v, want %v", posted, want)
 	}
 	out := logs.String()
-	for _, text := range []string{"git ls-remote failed", "refs/heads/openpage not found", "invalid observed SHA", "HTTP 503", "msg=initial project_id=" + projectID} {
+	for _, text := range []string{"git ls-remote failed", "refs/heads/openpage not found", "invalid observed SHA", "HTTP 503", "project_id=" + projectID} {
 		if !strings.Contains(out, text) {
 			t.Errorf("missing %q in log:\n%s", text, out)
 		}
 	}
-	if strings.Contains(out, "msg=initial project_id=rejected") || strings.Contains(out, testToken) {
+	if strings.Count(out, "event=initial") != 1 || strings.Contains(out, testToken) {
 		t.Fatalf("failed delivery logged as successful or token leaked:\n%s", out)
 	}
 }
@@ -231,7 +231,7 @@ func TestWatcherRecoversWhenAPIBecomesAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := logs.String()
-	if ctx.Err() != context.Canceled || strings.Count(out, "could not list projects") != 4 {
+	if ctx.Err() != context.Canceled || strings.Count(out, "level=ERROR") != 4 {
 		t.Fatalf("polling did not recover: %v\n%s", ctx.Err(), out)
 	}
 	for _, text := range []string{"could not reach Engine API", "HTTP 401", "HTTP 403", "HTTP 503"} {

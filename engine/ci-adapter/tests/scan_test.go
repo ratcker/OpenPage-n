@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// Exercise the actual entrypoint. A fake OCI source makes partial downloads,
-// policy failures and the passage of time deterministic, without internet.
+// Запускаем настоящий скрипт с подменой источника OCI, чтобы воспроизвести
+// обрыв загрузки, отказ по политике и устаревание базы без доступа к сети.
 func TestDatabaseCache(t *testing.T) {
 	dir := t.TempDir()
 	script := `#!/bin/sh

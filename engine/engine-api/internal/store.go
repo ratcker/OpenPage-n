@@ -152,7 +152,7 @@ func updateProjectConfig(ctx context.Context, db *sql.DB, id string, previousRev
 	if err != nil {
 		return p, err
 	}
-	// Preserve the original observation snapshot, but never retry an obsolete configuration.
+	// Сохраняем исходный снимок, но повторять сборку с устаревшей конфигурацией нельзя.
 	if _, err = tx.ExecContext(ctx, `UPDATE builds SET status='superseded',updated_at=now()
     WHERE project_id=$1 AND status='pending' AND sequence>1 AND config_revision<>$2`, id, p.ConfigRevision); err != nil {
 		return p, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,8 +97,8 @@ func (w *Writer) Write(ctx context.Context, projectID string, manifests []genera
 
 	base, err := w.syncRepository(ctx)
 	if errors.Is(err, errDirtyCheckout) || errors.Is(err, errNonFastForward) {
-		// An interrupted publication and user changes can look the same.
-		// Keep the old checkout intact and publish from a fresh clone.
+		// Незавершённую публикацию трудно отличить от ручных правок. Сохраняем рабочую копию.
+		slog.Warn("Для публикации нужна отдельная копия GitOps", "project_id", projectID, "reason", err)
 		dir, err := os.MkdirTemp(filepath.Dir(repo), ".gitops-recovery-")
 		if err != nil {
 			return err
@@ -211,8 +212,10 @@ func (w *Writer) writeProject(ctx context.Context, base, projectID string, files
 			restoreErr = os.Rename(previous, project)
 		}
 		if recoveryErr := errors.Join(resetErr, restoreErr); recoveryErr != nil {
+			slog.Error("Не удалось восстановить рабочую копию GitOps", "project_id", projectID)
 			return errors.Join(err, fmt.Errorf("recover local repository: %w", recoveryErr))
 		}
+		slog.Warn("Рабочая копия GitOps восстановлена после ошибки публикации", "project_id", projectID)
 		return err
 	}
 	return os.RemoveAll(previous)

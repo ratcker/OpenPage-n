@@ -42,9 +42,13 @@ func (s scheduler) run(ctx context.Context, interval time.Duration) {
 func (s scheduler) poll(ctx context.Context, interval time.Duration, reconcile func(context.Context) error) {
 	wait.UntilWithContext(ctx, func(ctx context.Context) {
 		if err := reconcile(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Warn("scheduler will retry", "error", err)
+			s.logger.Warn("Планировщик повторит операцию при следующем опросе", "error", err)
 		}
 	}, interval)
+}
+
+func (s scheduler) deliveryLogger(d delivery) *slog.Logger {
+	return s.logger.With("project_id", d.ProjectID, "delivery_id", d.ID, "attempt", d.Attempts, "attempt_id", d.AttemptID)
 }
 
 func (s scheduler) reconcile(ctx context.Context) error {
@@ -52,8 +56,10 @@ func (s scheduler) reconcile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list deliveries: %w", err)
 	}
+	// Пока не выяснили исход прошлой публикации, нельзя перезаписывать её манифесты.
 	for _, d := range items {
 		if d.Status == "publishing" {
+			s.logger = s.deliveryLogger(d)
 			return s.recover(ctx, d)
 		}
 	}
@@ -72,9 +78,12 @@ func (s scheduler) reconcile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("start delivery %s: %w", d.ID, err)
 	}
+	s.logger = s.deliveryLogger(started)
 	if started.Status != "publishing" {
+		s.logger.Info("Доставка пропущена", "status", started.Status)
 		return nil
 	}
+	s.logger.Info("Доставка начата", "config_revision", started.ConfigRevision)
 	return s.prepareAndPublish(ctx, started, nil)
 }
 
@@ -84,6 +93,7 @@ func (s scheduler) recover(ctx context.Context, d delivery) error {
 		return fmt.Errorf("read saved manifests for %s: %w", d.ID, err)
 	}
 	hadSaved := manifests != nil
+	s.logger.Info("Восстановление доставки", "saved_manifests", hadSaved)
 	if !hadSaved {
 		var pg *postgresSettings
 		if d.Config.PostgreSQL.Enabled {
@@ -117,7 +127,7 @@ func (s scheduler) recover(ctx context.Context, d delivery) error {
 		return s.finish(ctx, d, "pending", "project is disabled", hadSaved && !s.exclusiveProjectPaths)
 	}
 	if !hadSaved {
-		// No write ran for this attempt. Use the fresh authorization/configuration.
+		// Запись ещё не начиналась. Перед публикацией заново проверим разрешение и настройки.
 		manifests = nil
 	}
 	return s.prepareAndPublish(ctx, d, manifests)
@@ -139,15 +149,15 @@ func (s scheduler) prepareAndPublish(ctx context.Context, d delivery, saved []ge
 	if manifests == nil {
 		manifests, err = s.render(ctx, d, auth.PostgreSQL)
 		if err != nil {
-			s.logger.Warn("could not prepare delivery", "delivery", d.ID, "error", err)
+			s.logger.Warn("Не удалось подготовить манифесты", "error", err)
 			return s.finish(ctx, d, "pending", "release manifests could not be prepared", false)
 		}
 		if err := s.saveAttempt(d, manifests); err != nil {
-			s.logger.Warn("could not persist delivery", "delivery", d.ID, "error", err)
+			s.logger.Warn("Не удалось сохранить манифесты", "error", err)
 			return s.finish(ctx, d, "pending", "release manifests could not be saved", false)
 		}
 	}
-	// The Engine replays the same attempt and returns its current HEAD and activity.
+	// Пока готовились манифесты, проект могли отключить или обновить. Повторный PATCH проверяет ту же попытку.
 	d, err = s.refresh(ctx, d)
 	if err != nil || d.Status != "publishing" {
 		return err
@@ -161,7 +171,7 @@ func (s scheduler) prepareAndPublish(ctx context.Context, d delivery, saved []ge
 			return s.finish(ctx, d, "published", "", false)
 		}
 		if saved == nil {
-			// This code has yet to call Write for the newly prepared attempt.
+			// Новые манифесты мы ещё не публиковали, поэтому устаревшую попытку можно завершить.
 			return s.finish(ctx, d, "superseded", "", false)
 		}
 		return s.resolveMismatch(ctx, d, manifests)
@@ -184,7 +194,7 @@ func (s scheduler) publish(ctx context.Context, d delivery, manifests []generato
 		return ctx.Err()
 	}
 
-	s.logger.Warn("publication did not confirm success", "delivery", d.ID, "error", err)
+	s.logger.Warn("Публикация не подтверждена, проверяем манифесты", "error", err)
 	matches, err := s.matchesRemote(ctx, d, manifests)
 	if err != nil {
 		return fmt.Errorf("check ambiguous publication for %s: %w", d.ID, err)
@@ -206,14 +216,14 @@ func (s scheduler) resolveMismatch(ctx context.Context, d delivery, manifests []
 	if s.exclusiveProjectPaths {
 		return s.finish(ctx, d, "superseded", "", false)
 	}
-	// The next delivery will replace attempt.json. Preserve this evidence first,
-	// including when an earlier PATCH succeeded but its response was lost.
+	// Следующая доставка заменит attempt.json. Оставим копию для ручной проверки
+	// на случай, если предыдущая публикация прошла, но ответ потерялся.
 	name := "review-" + d.ID + "-" + d.AttemptID + ".json"
 	record := savedAttempt{d.ID, d.Attempts, d.AttemptID, manifests}
 	if err := saveState(s.stateDir, name, record); err != nil {
 		return fmt.Errorf("archive ambiguous delivery %s: %w", d.ID, err)
 	}
-	s.logger.Warn("stale GitOps publication needs review", "project", d.ProjectID, "delivery", d.ID, "record", name)
+	s.logger.Warn("Исход публикации нужно проверить вручную", "record", name)
 	return s.finish(ctx, d, "review", "", false)
 }
 
@@ -236,7 +246,11 @@ func (s scheduler) finish(ctx context.Context, d delivery, status, message strin
 	if err != nil {
 		return fmt.Errorf("record delivery %s as %s: %w", d.ID, status, err)
 	}
-	s.logger.Info("delivery updated", "delivery", d.ID, "status", result.Status, "attempt", d.Attempts)
+	if result.Status == "pending" {
+		s.logger.Warn("Доставка отложена", "status", result.Status, "reason", message, "next_attempt_at", patch.NextAttemptAt)
+	} else {
+		s.logger.Info("Доставка завершена", "status", result.Status)
+	}
 	return nil
 }
 

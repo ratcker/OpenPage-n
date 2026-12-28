@@ -1,4 +1,4 @@
-// Package apiclient handles authenticated requests from the Engine workers.
+// Package apiclient выполняет запросы к API от имени сервисов движка.
 package apiclient
 
 import (
@@ -37,7 +37,7 @@ func New(baseURL, token string, timeout time.Duration) (*Client, error) {
 	}, nil
 }
 
-// Do returns the response to the caller, which checks its status and closes the body.
+// Do возвращает ответ вызывающему коду, который проверяет статус и закрывает тело ответа.
 func (c *Client) Do(ctx context.Context, method, path string, payload any, headers http.Header) (*http.Response, error) {
 	var body []byte
 	if payload != nil {
@@ -62,7 +62,7 @@ func (c *Client) Do(ctx context.Context, method, path string, payload any, heade
 	if err == nil {
 		return resp, nil
 	}
-	// Avoid logging the underlying URL or credentials on a transport error.
+	// Исходная ошибка транспорта может содержать URL и учётные данные.
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -72,7 +72,7 @@ func (c *Client) Do(ctx context.Context, method, path string, payload any, heade
 	return nil, errors.New("API request failed")
 }
 
-// ReadJSON accepts a single document, including its trailing whitespace in the limit.
+// ReadJSON принимает один документ. Пробелы после него тоже входят в лимит.
 func ReadJSON(body io.Reader, dst any, limit int64, strict bool) error {
 	r := &io.LimitedReader{R: body, N: limit + 1}
 	dec := json.NewDecoder(r)

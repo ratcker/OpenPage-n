@@ -30,9 +30,9 @@ func Run(interval, apiTimeout, renderTimeout, gitTimeout time.Duration) error {
 	defer lock.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s.logger.Info("Deploy Scheduler starting", "interval", interval)
+	s.logger.Info("Запуск планировщика", "interval", interval, "cleanup", s.cleanup != nil)
 	s.run(ctx, interval)
-	s.logger.Info("Deploy Scheduler stopped")
+	s.logger.Info("Планировщик остановлен")
 	return nil
 }
 

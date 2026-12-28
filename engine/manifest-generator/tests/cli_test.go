@@ -17,6 +17,7 @@ func TestCLI(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is required for CLI tests")
 	}
+	t.Setenv("ENGINE_LOG_LEVEL", "info")
 	binary := filepath.Join(t.TempDir(), "manifest-generator")
 	if output, err := exec.Command("go", "build", "-o", binary, "../cmd").CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v\n%s", err, output)
@@ -60,6 +61,9 @@ func TestCLI(t *testing.T) {
 	report := generate(relative)
 	if !strings.Contains(report, "Generated 6 manifests:") || !strings.Contains(report, "Output: "+outputDir) {
 		t.Fatalf("unexpected CLI output:\n%s", report)
+	}
+	if !strings.Contains(report, "component=manifest-generator") || !strings.Contains(report, "project_id="+spec.Project.ID) {
+		t.Error("missing component or project ID in log")
 	}
 	namespace := "openpage-" + spec.Project.ID
 	namespaceFile := "00_namespace_v1_" + namespace + ".yaml"
@@ -121,6 +125,7 @@ func TestCLI(t *testing.T) {
 		{"unknown field", "field typo not found", append(bytes.Clone(valid), []byte("typo: true\n")...)},
 		{"missing required data", "project.configRevision is required", bytes.Replace(valid, []byte("configRevision: revision-1"), []byte("configRevision: ''"), 1)},
 		{"invalid image", "values don't meet", bytes.Replace(valid, []byte("@sha256:"), []byte(":invalid-"), 1)},
+		{"invalid value type", "wrong type", bytes.Replace(valid, []byte("replicas: 3"), []byte("replicas: private-value"), 1)},
 		{"missing release", "release.yaml", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -135,6 +140,9 @@ func TestCLI(t *testing.T) {
 			exit, ok := err.(*exec.ExitError)
 			if !ok || exit.ExitCode() != 1 || !bytes.Contains(exit.Stderr, []byte(test.want)) {
 				t.Fatalf("want error containing %q, got %v", test.want, err)
+			}
+			if bytes.Contains(exit.Stderr, []byte("private-value")) {
+				t.Error("release value leaked into log")
 			}
 			if got := readManifestFiles(t, outputDir); !reflect.DeepEqual(got, current) {
 				t.Fatal("generation failure changed the previous manifests")

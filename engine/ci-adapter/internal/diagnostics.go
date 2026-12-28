@@ -105,7 +105,7 @@ func (d *diagnostics) collect(ctx context.Context, run *unstructured.Unstructure
 	if run.GetKind() == "Pod" {
 		log = d.steps(ctx, run)
 	} else {
-		// Restrict logs to Pods owned by a TaskRun of this PipelineRun.
+		// Читаем логи только у Pod, которыми владеют TaskRun этого PipelineRun.
 		refs, _, _ := unstructured.NestedSlice(run.Object, "status", "childReferences")
 		tasks := map[string]bool{}
 		for _, ref := range refs {

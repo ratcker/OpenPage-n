@@ -58,7 +58,7 @@ func TestEngineClientClaimAndPatch(t *testing.T) {
 				patch.PipelineRuns["frontend"] != runName(b.ID, "frontend") {
 				t.Error("invalid PipelineRun registration request")
 			}
-			// A 200 response alone is insufficient to acknowledge a mutation.
+			// Одного статуса 200 недостаточно для подтверждения записи.
 			_ = json.NewEncoder(w).Encode(b.buildState)
 		}
 	})

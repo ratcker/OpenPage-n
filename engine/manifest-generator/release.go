@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -25,6 +26,14 @@ func RenderReleaseFile(ctx context.Context, chartDir, path string) (string, []Ma
 	name := "openpage-" + projectID
 	manifests, err := Render(ctx, chartDir, name, name, values)
 	if err != nil {
+		// В stderr Helm могут быть значения из release.yaml.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if strings.Contains(string(exit.Stderr), "values don't meet") {
+				return "", nil, errors.New("helm template: values don't meet the chart schema")
+			}
+			return "", nil, fmt.Errorf("helm template: %w", exit)
+		}
 		return "", nil, err
 	}
 	return projectID, manifests, nil
@@ -41,6 +50,10 @@ func readRelease(path string) (ReleaseSpec, error) {
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&spec); err != nil {
+		// При несовпадении типов декодер включает в ошибку само значение.
+		if strings.Contains(err.Error(), "cannot unmarshal") {
+			return spec, errors.New("release.yaml contains a value of the wrong type")
+		}
 		return spec, fmt.Errorf("decode %s: %w", path, err)
 	}
 	var extra yaml.Node

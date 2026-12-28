@@ -1,4 +1,4 @@
-// Package buildlog keeps only known events, never untrusted output from a Dockerfile.
+// Package buildlog выделяет известные события из недоверенного вывода сборки.
 package buildlog
 
 import (
@@ -15,7 +15,7 @@ type Step struct {
 
 type Log []Step
 
-// First match per line. Only these literal summaries cross the CI trust boundary.
+// Берём первое совпадение в строке. За пределы CI передаём только готовое описание события.
 type pattern struct {
 	event, kind string
 	matches     []string
@@ -76,8 +76,7 @@ func (s *Step) Add(text string) {
 	}
 }
 
-// Limit the persisted tail even when build scripts print every known message.
-// Retain policy and permanent failures ahead of progress messages.
+// При ограничении размера журнала сначала сохраняем причины отказа, затем ход сборки.
 func (s *Step) Limit() {
 	if len(s.Events) <= 8 {
 		return

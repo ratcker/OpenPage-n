@@ -3,7 +3,6 @@ package ciadapter
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +12,19 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
+
+func TestKubeErrorOmitsResponse(t *testing.T) {
+	err := kubeError("create", apierrors.NewBadRequest("private-value"))
+	if !strings.Contains(err.Error(), "HTTP 400") || strings.Contains(err.Error(), "private-value") {
+		t.Error("expected HTTP status without Kubernetes response body")
+	}
+}
 
 func TestReconcileAcrossRestarts(t *testing.T) {
 	for _, fail := range []bool{false, true} {
@@ -134,7 +141,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 					map[string]any{"name": "image-reference", "value": imageRepository(b.ProjectID, service) + "@" + digest},
 				},
 			}
-			// Simulate a run created just before a conflicting POST.
+			// Имитируем создание запуска прямо перед повторным POST.
 			w.WriteHeader(http.StatusConflict)
 			reply(metav1.Status{Status: "Failure", Code: 409, Reason: metav1.StatusReasonAlreadyExists})
 		case strings.HasPrefix(r.URL.Path, runsPath+"/"):
@@ -181,8 +188,9 @@ func testBuildRecovery(t *testing.T, fail bool) {
 	}))
 	defer server.Close()
 
+	var logs strings.Builder
 	for i := 0; i < 12; i++ {
-		// Each step starts with an empty adapter and reads the saved state.
+		// На каждом шаге новый адаптер восстанавливает состояние из API.
 		engine, err := newEngineClient(server.URL, "test-token", time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +199,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a := adapter{engine: engine, runs: kube.Resource(pipelineRuns).Namespace(namespace), pvcs: kube.Resource(volumeClaims).Namespace(namespace), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		a := adapter{engine: engine, runs: kube.Resource(pipelineRuns).Namespace(namespace), pvcs: kube.Resource(volumeClaims).Namespace(namespace), logger: slog.New(slog.NewTextHandler(&logs, nil))}
 		err = a.reconcile(context.Background())
 		switch {
 		case i == 0:
@@ -255,6 +263,11 @@ func testBuildRecovery(t *testing.T, fail bool) {
 	wantStatus, wantServices := "succeeded", []string{"frontend", "backend"}
 	if fail {
 		wantStatus, wantServices = "failed", []string{"frontend"}
+	}
+	out := logs.String()
+	if strings.Count(out, "status="+wantStatus) != 1 || !strings.Contains(out, "build_id="+b.ID) ||
+		!strings.Contains(out, "project_id="+b.ProjectID) || strings.Contains(out, b.RepoURL) {
+		t.Error("expected one terminal log entry with build and project IDs and no repository URL")
 	}
 	if b.Status != wantStatus || !reflect.DeepEqual(created, wantServices) || len(runs) != 0 || pendingPVC != "" {
 		t.Fatalf("status = %s, created = %v, remaining = %d, PVC = %q", b.Status, created, len(runs), pendingPVC)

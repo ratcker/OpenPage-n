@@ -209,7 +209,7 @@ func TestDjangoDeferralAndNextProject(t *testing.T) {
 			step(t, s)
 			a.mu.Lock()
 			b := a.queue[1]
-			delete(a.deferred, one.ID) // Simulate expiry of next_attempt_at in Engine.
+			delete(a.deferred, one.ID) // Имитируем наступление next_attempt_at в Engine.
 			a.mu.Unlock()
 			if b.Status != "published" || g.writes != 1 {
 				t.Fatal("other project did not publish")
@@ -234,6 +234,8 @@ func TestSchedulerRecoversLostHTTPResponses(t *testing.T) {
 	}}
 	g := new(fakeGitOps)
 	s := newTestScheduler(t, a, g)
+	var logs strings.Builder
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	ctx := context.Background()
 	if err := s.reconcile(ctx); err == nil || g.writes != 0 {
 		t.Fatal("ambiguous reservation must pause before writing")
@@ -241,12 +243,15 @@ func TestSchedulerRecoversLostHTTPResponses(t *testing.T) {
 	if err := s.reconcile(ctx); err == nil || g.writes != 1 || g.published == nil {
 		t.Fatalf("expected GitOps success and ambiguous Engine response: %v", err)
 	}
+	if strings.Contains(logs.String(), "status=published") {
+		t.Error("logged publication before Engine confirmed it")
+	}
 	a.mu.Lock()
 	a.queue[0].IsCurrent = false
 	id, previousAuth := a.queue[0].AttemptID, a.authCalls
 	a.mu.Unlock()
-	// Rebuild the Scheduler with an unavailable chart and Django. The saved
-	// manifests must still be sufficient to acknowledge the same attempt.
+	// После перезапуска недоступны и чарт, и Django. Сохранённых манифестов
+	// должно хватить для подтверждения той же попытки.
 	s = scheduler{engine: s.engine, writer: g, stateDir: s.stateDir, logger: s.logger, gitTimeout: time.Second}
 	step(t, s)
 	a.mu.Lock()
@@ -254,6 +259,12 @@ func TestSchedulerRecoversLostHTTPResponses(t *testing.T) {
 	if a.queue[0].Status != "published" || a.queue[0].AttemptID != id || a.queue[0].Attempts != 1 ||
 		a.authCalls != previousAuth || g.writes != 1 || g.reads != 2 {
 		t.Fatal("did not recover exactly the previous publication")
+	}
+	out := logs.String()
+	if strings.Count(out, "status=published") != 1 || !strings.Contains(out, "delivery_id="+d.ID) ||
+		!strings.Contains(out, "attempt_id="+id) || !strings.Contains(out, "saved_manifests=true") ||
+		strings.Contains(out, ciphertext()) {
+		t.Error("expected one publication log with the recovered attempt and no credentials")
 	}
 }
 
@@ -382,7 +393,7 @@ func TestStateDoesNotAcceptTruncatedJSON(t *testing.T) {
 	if err := saveState(dir, "test.json", struct{}{}); err != nil {
 		t.Fatal(err)
 	}
-	// The encoder writes "{}\n". A reader limited to two bytes sees a valid prefix.
+	// После двух байтов JSON уже корректен, но перевод строки тоже входит в лимит.
 	var dst struct{}
 	if err := readState(dir, "test.json", 2, &dst); err == nil {
 		t.Fatal("accepted oversized state")

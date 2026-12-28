@@ -41,7 +41,7 @@ func (s scheduler) saveAttempt(d delivery, manifests []generator.Manifest) error
 	return saveState(s.stateDir, attemptFile, savedAttempt{d.ID, d.Attempts, d.AttemptID, manifests})
 }
 
-// Read at most one byte past the limit so a truncated JSON prefix cannot pass.
+// Читаем лишний байт, чтобы не принять обрезанный JSON за полный документ.
 func readState(dir, name string, limit int64, dst any) error {
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {

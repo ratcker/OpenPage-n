@@ -14,6 +14,7 @@ import (
 	_ "github.com/lib/pq"
 
 	"github.com/ratcker/OpenPage-n/engine/engine-api/internal"
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 )
 
 func main() {
@@ -24,12 +25,14 @@ func main() {
 		return
 	}
 
+	logging.Setup("engine-api", os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
-		slog.Error("engine API stopped", "error", err)
+		slog.Error("Ошибка Engine API", "error", err)
 		os.Exit(1)
 	}
+	slog.Info("Engine API остановлен")
 }
 
 func run(ctx context.Context) error {
@@ -69,7 +72,7 @@ func run(ctx context.Context) error {
 		IdleTimeout:       60 * time.Second,
 	}
 	done := make(chan error, 1)
-	slog.Info("engine API starting", "addr", addr)
+	slog.Info("Запуск Engine API", "addr", addr)
 	go func() {
 		done <- server.ListenAndServe()
 	}()

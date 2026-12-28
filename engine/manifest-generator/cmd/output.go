@@ -36,6 +36,7 @@ func saveManifests(dir string, manifests []manifestgenerator.Manifest) error {
 		}
 	}
 
+	// Сначала записываем весь набор. Старый каталог нужен для отката, если замена не удастся.
 	output := filepath.Join(dir, "manifests")
 	backup := filepath.Join(work, "previous")
 	info, err := os.Lstat(output)

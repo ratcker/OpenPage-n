@@ -2,7 +2,6 @@ package ciadapter
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,7 +28,7 @@ type adapter struct {
 func (a adapter) run(ctx context.Context, interval time.Duration) {
 	wait.UntilWithContext(ctx, func(ctx context.Context) {
 		if err := a.reconcile(ctx); err != nil && ctx.Err() == nil {
-			a.logger.Warn("CI reconciliation will retry", "error", err)
+			a.logger.Warn("Не удалось обновить сборку, повторим при следующем опросе", "error", err)
 		}
 	}, interval)
 }
@@ -39,6 +38,7 @@ func (a adapter) reconcile(ctx context.Context) error {
 	if err != nil || b == nil {
 		return err
 	}
+	a.logger = a.logger.With("project_id", b.ProjectID, "build_id", b.ID, "attempt", b.Attempt)
 	for _, service := range serviceOrder {
 		if _, enabled := b.Config.Services[service]; !enabled {
 			continue
@@ -67,7 +67,12 @@ func (a adapter) reconcile(ctx context.Context) error {
 	if err := a.engine.patch(ctx, b, buildPatch{Status: status}); err != nil {
 		return err
 	}
-	a.logger.Info("build finished", "build", b.ID, "status", status)
+	if status == "failed" {
+		a.logger.Warn("Сборка завершилась с ошибкой", "status", status,
+			"service", b.FailedService, "kind", b.Diagnostics[b.FailedService].Kind())
+	} else {
+		a.logger.Info("Сборка завершена", "status", status, "sha", b.SHA)
+	}
 	return nil
 }
 
@@ -79,6 +84,7 @@ func (a adapter) reconcileService(ctx context.Context, b *build, service string)
 		expected = pipelineRun(b, service)
 	}
 	name := expected.GetName()
+	a.logger = a.logger.With("service", service, "run", name)
 	if b.PipelineRuns[service] == "" {
 		if err := a.engine.patch(ctx, b, buildPatch{PipelineRuns: map[string]string{service: name}}); err != nil {
 			return false, err
@@ -99,14 +105,13 @@ func (a adapter) reconcileService(ctx context.Context, b *build, service string)
 		if a.diagnostics != nil {
 			log := a.diagnostics.collect(ctx, run, patch.FailedService != "")
 			patch.Diagnostics = map[string]buildlog.Log{service: log}
-			if patch.FailedService != "" {
-				summary, _ := json.Marshal(log)
-				a.logger.Warn("build failed", "build", b.ID, "attempt", b.Attempt, "service", service, "kind", log.Kind(), "steps", string(summary))
-			}
 		}
-		// Deletion is safe only after the API acknowledges the durable outcome.
+		// Удаляем Pod или PipelineRun только после того, как API подтвердит запись результата.
 		if err := a.engine.patch(ctx, b, patch); err != nil {
 			return false, err
+		}
+		if ref := patch.ImageDigests[service]; ref != "" {
+			a.logger.Info("Engine сохранил ссылку на образ", "image", ref)
 		}
 	}
 
@@ -132,18 +137,29 @@ func (a adapter) buildResult(run *unstructured.Unstructured, b *build, service s
 	case "True":
 		ref, err := imageResult(run, b.repository(service))
 		if err != nil {
-			a.logger.Warn("invalid image results", "run", run.GetName(), "error", err)
+			a.logger.Warn("Некорректный результат сборки образа", "error", err)
 			patch.FailedService = service
 		} else {
 			patch.ImageDigests = map[string]string{service: ref}
 		}
 	case "False":
-		a.logger.Warn("PipelineRun failed", "run", run.GetName())
 		patch.FailedService = service
 	default:
 		return buildPatch{}, false, nil
 	}
 	return patch, true, nil
+}
+
+// Текст ответа Kubernetes может содержать фрагменты спецификации Pod.
+func kubeError(operation string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
+	}
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return fmt.Errorf("%s: Kubernetes HTTP %d", operation, status.Status().Code)
+	}
+	return fmt.Errorf("%s: Kubernetes API request failed", operation)
 }
 
 func (a adapter) getOrCreateRun(ctx context.Context, expected *unstructured.Unstructured) (*unstructured.Unstructured, error) {
@@ -156,12 +172,14 @@ func (a adapter) getOrCreateRun(ctx context.Context, expected *unstructured.Unst
 			}
 		}
 		run, err = a.runs.Create(ctx, expected, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
+		if err == nil {
+			a.logger.Info("Сборка сервиса запущена", "resource", expected.GetKind())
+		} else if apierrors.IsAlreadyExists(err) {
 			run, err = a.runs.Get(ctx, name, metav1.GetOptions{})
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get or create build run: %w", err)
+		return nil, kubeError("get or create build run", err)
 	}
 	return run, verifyRun(run, expected)
 }
@@ -184,24 +202,24 @@ func (a adapter) cleanRun(ctx context.Context, expected *unstructured.Unstructur
 			Preconditions:     &metav1.Preconditions{UID: &uid},
 		})
 		if err != nil && !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("delete build run: %w", err)
+			return false, kubeError("delete build run", err)
 		}
 		return false, nil
 	case !apierrors.IsNotFound(err):
-		return false, fmt.Errorf("check deleted build run: %w", err)
+		return false, kubeError("check deleted build run", err)
 	}
 
-	// A local Pod uses emptyDir; deletion also releases its workspace.
+	// Локальная сборка использует emptyDir, который удаляется вместе с Pod.
 	if expected.GetKind() == "Pod" {
 		return true, nil
 	}
 
-	// Owner references still identify the workspace PVC after the run disappears.
+	// После удаления PipelineRun его PVC ещё можно найти по ссылке на владельца.
 	options := metav1.ListOptions{Limit: 100}
 	for {
 		list, err := a.pvcs.List(ctx, options)
 		if err != nil {
-			return false, fmt.Errorf("list workspace PVCs: %w", err)
+			return false, kubeError("list workspace PVCs", err)
 		}
 		for _, pvc := range list.Items {
 			if ownedByRun(&pvc, name) {

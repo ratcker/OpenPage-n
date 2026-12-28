@@ -62,16 +62,17 @@ func (s scheduler) reconcileDeletions(ctx context.Context) error {
 			return ctx.Err()
 		}
 		step := cleanupSteps[len(d.CompletedSteps)]
+		logger := s.logger.With("project_id", d.ID, "step", step)
 		if step == "ghcr" {
 			// Прогресс Engine уже подтверждает очистку хранилища.
 			if err := os.Remove(filepath.Join(s.stateDir, cleanupFile(d.ID))); err != nil && !errors.Is(err, os.ErrNotExist) {
-				s.logger.Warn("could not remove local storage inventory", "project", d.ID)
+				logger.Warn("Не удалось удалить локальный список томов", "error", err)
 			}
 		}
 		done, err := s.cleanup.runStep(ctx, d.ID, step)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.logger.Warn("project cleanup will retry", "project", d.ID, "step", step, "error", err)
+				logger.Warn("Не удалось очистить ресурсы проекта, повторим позже", "error", err)
 			}
 			continue
 		}
@@ -81,11 +82,11 @@ func (s scheduler) reconcileDeletions(ctx context.Context) error {
 		state, err := s.engine.confirmCleanup(ctx, d, step)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.logger.Warn("cleanup confirmation will retry", "project", d.ID, "step", step, "error", err)
+				logger.Warn("Не удалось подтвердить очистку, повторим позже", "error", err)
 			}
 			continue
 		}
-		s.logger.Info("cleanup step confirmed", "project", d.ID, "step", step, "status", state.Status)
+		logger.Info("Этап очистки подтверждён", "status", state.Status)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

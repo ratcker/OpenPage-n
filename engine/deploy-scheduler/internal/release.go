@@ -134,7 +134,7 @@ func renderDelivery(ctx context.Context, chart string, d delivery, db *postgresS
 		return nil, err
 	}
 	namespace := "openpage-" + d.ProjectID
-	// Helm errors can contain parts of the input values.
+	// Ошибки Helm могут содержать значения из конфигурации проекта.
 	manifests, err := generator.Render(ctx, chart, namespace, namespace, values)
 	if err != nil {
 		return nil, errors.New("manifest rendering failed")
