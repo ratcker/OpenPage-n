@@ -1,0 +1,118 @@
+name: GitOps
+on:
+  workflow_call:
+    inputs:
+      baseline:
+        type: string
+      components:
+        type: string
+      digests:
+        type: string
+      rollback_from:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://github.com/openpage-dot-rf/OpenPage-N-deploy/commit/${{ steps.commit.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install manifest parser
+        run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Issue a short-lived token for the deployment repository only
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.GITOPS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          owner: openpage-dot-rf
+          repositories: OpenPage-N-deploy
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: desired
+        with:
+          repository: openpage-dot-rf/OpenPage-N-deploy
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: desired
+          persist-credentials: false
+      - name: Validate release, render Kustomize and verify workloads and migrations
+        id: prepare
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          COMPONENTS: ${{ inputs.components }}
+          DIGESTS: ${{ inputs.digests }}
+          ROLLBACK_FROM: ${{ inputs.rollback_from }}
+          DEPLOY_HEAD: ${{ steps.desired.outputs.commit }}
+        run: python3 -B .github/ci/release.py
+      # За время сборки или согласования релиза в main приложения могут появиться новые изменения.
+      # Ветку репозитория манифестов отдельно защищает expectedHeadOid в запросе.
+      - name: Reject stale source revisions immediately before promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      # Если этот запуск уже записал релиз, продолжаем с существующей ревизии.
+      - name: Commit only the verified overlays and release record with expectedHeadOid
+        id: commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          EXISTING: ${{ steps.prepare.outputs.existing }}
+        run: |
+          revision="$EXISTING"
+          if [[ -z "$revision" ]]; then
+            revision=$(gh api graphql --input "$RUNNER_TEMP/request.json" --jq '.data.createCommitOnBranch.commit.oid')
+          fi
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "GitOps [revision $revision](https://github.com/openpage-dot-rf/OpenPage-N-deploy/commit/$revision)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ steps.commit.outputs.revision }}
+          path: ${{ runner.temp }}/openpage-release.json
+          retention-days: 90
+          if-no-files-found: error
+          overwrite: true
+      # Запись в GitOps не подтверждает применение изменений в кластере.
+      # Оба приложения должны сообщить Synced и Healthy именно для записанной ревизии.
+      - name: Observe Argo CD without cluster credentials
+        id: observe
+        timeout-minutes: 10
+        shell: bash
+        env:
+          REVISION: ${{ steps.commit.outputs.revision }}
+          ARGOCD_SERVER: ${{ vars.ARGOCD_SERVER }}
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+        run: |
+          if [[ -z "$ARGOCD_SERVER$ARGOCD_AUTH_TOKEN" ]]; then
+            echo "::warning::GitOps updated. Argo CD sync and health are unverified."
+            echo "Argo CD monitoring is not configured." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$ARGOCD_SERVER" == https://* && -n "$ARGOCD_AUTH_TOKEN" ]]
+          while true; do
+            ready=true
+            for app in openpage-platform openpage-engine; do
+              status=$(curl -fsS --retry 2 --max-time 10 -H "Authorization: Bearer $ARGOCD_AUTH_TOKEN" \
+                "${ARGOCD_SERVER%/}/api/v1/applications/$app" |
+                jq -r '.status | [.sync.revision, .sync.status, .health.status] | join(" ")')
+              echo "$app $status"
+              if [[ "$status" == "$REVISION "*' Degraded' ]]; then exit 1; fi
+              if [[ "$status" != "$REVISION Synced Healthy" ]]; then ready=false; fi
+            done
+            if [[ "$ready" == true ]]; then break; fi
+            sleep 15
+          done
+          echo "Both Argo CD applications are Synced and Healthy at $REVISION." >> "$GITHUB_STEP_SUMMARY"

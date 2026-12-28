@@ -1,264 +1,178 @@
-name: CI
+name: OpenPage
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      # Для отката указывают текущий SHA репозитория манифестов. Целевые образы берём из previous.
+      rollback_from:
+        description: Current 40-character OpenPage-N-deploy main SHA to roll back
+        required: true
+        type: string
+
 permissions:
   contents: read
-  packages: write
-  pull-requests: read
+
+# Релиз и ручной откат на main не должны идти одновременно. Для веток и PR
+# новый запуск отменяет устаревшие проверки той же ветки или того же PR.
+concurrency:
+  group: openpage-${{ github.ref == 'refs/heads/main' && 'production' || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-
-  changes:
-    runs-on: ubuntu-latest
+  plan:
+    if: github.event_name != 'workflow_dispatch' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      frontend: ${{ steps.filter.outputs.frontend }}
-      engine: ${{ steps.filter.outputs.engine }}
-      engine-components: ${{ steps.engine-matrix.outputs.components }}
+      mode: ${{ steps.plan.outputs.mode }}
+      verify: ${{ steps.plan.outputs.verify }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      baseline: ${{ steps.baseline.outputs.sha }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Check environment contract and Compose
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Сравниваем с последней записью в GitOps, чтобы учесть изменения
+      # из пропущенных и неудачных релизов. Без записи собираем все образы.
+      - name: Read the last promoted source revision
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: baseline
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_READ_TOKEN || github.token }}
         run: |
+          if sha=$(gh api 'repos/openpage-dot-rf/OpenPage-N-deploy/contents/openpage-release.json?ref=main' \
+              --jq '.content | @base64d | fromjson | .current.source') && [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No readable promotion record. Building the entire release."
+          fi
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ steps.baseline.outputs.sha }}
+        run: python3 .github/ci/plan.py
+
+  # Общие проверки нужны даже при пустой матрице компонентов.
+  contracts:
+    needs: plan
+    if: needs.plan.outputs.mode != 'duplicate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Check Compose, configuration and CI policies
+        run: |
+          python3 -m pip install --only-binary=:all: PyYAML==6.0.3
           ./infrastructure/scripts/check-env contract
+          ./infrastructure/scripts/check-env local --env-file .env.example
           python3 -B -m unittest discover -s infrastructure/scripts
+          python3 -B -m unittest discover -s .github/ci
+      - run: bash .github/ci/install-tool.sh actionlint
+      - run: |
+          actionlint .github/workflows/*.yml
+          shellcheck .github/ci/*.sh
 
-      - name: Detect changed components
-        id: filter
-        uses: dorny/paths-filter@v3
-        with:
-          filters: |
-            backend:
-              - "backend/**"
-              - ".github/workflows/ci.yml"
-            frontend:
-              - "frontend/**"
-              - ".github/workflows/ci.yml"
-            engine:
-              - "engine/**"
-              - ".github/workflows/ci.yml"
-            engine-api:
-              - "engine/engine-api/**"
-              - "engine/internal/**"
-              - "engine/migrations/**"
-              - "engine/go.mod"
-              - "engine/go.sum"
-              - "engine/.dockerignore"
-              - ".github/workflows/ci.yml"
-            source-watcher:
-              - "engine/source-watcher/**"
-              - "engine/internal/**"
-              - "engine/go.mod"
-              - "engine/go.sum"
-              - "engine/.dockerignore"
-              - ".github/workflows/ci.yml"
-            ci-adapter:
-              - "engine/ci-adapter/**"
-              - "engine/internal/**"
-              - "engine/go.mod"
-              - "engine/go.sum"
-              - "engine/.dockerignore"
-              - ".github/workflows/ci.yml"
-            deploy-scheduler:
-              - "engine/deploy-scheduler/**"
-              - "engine/internal/**"
-              - "engine/manifest-generator/**"
-              - "engine/gitops-writer/**"
-              - "engine/charts/openpage-app/**"
-              - "engine/go.mod"
-              - "engine/go.sum"
-              - "engine/.dockerignore"
-              - ".github/workflows/ci.yml"
-
-      - name: Select Engine components for the build matrix
-        id: engine-matrix
-        env:
-          CHANGED: ${{ steps.filter.outputs.changes }}
-        run: |
-          components=$(jq -c 'map(select(
-            . == "engine-api" or . == "source-watcher" or
-            . == "ci-adapter" or . == "deploy-scheduler"
-          ))' <<< "$CHANGED")
-          echo "components=$components" >> "$GITHUB_OUTPUT"
-
-
-  backend-tests:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Run backend lint
-        run: ruff check .
-      - name: Check backend formatting
-        run: ruff format --check .
-      - name: Run backend tests
-        run: python manage.py test
-        env:
-          DJANGO_DEBUG: "True"
-          DJANGO_DATABASE_ENGINE: sqlite3
-          DJANGO_SECRET_KEY: ci-only-secret-key
-
-
-  frontend-tests:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install dependencies
-        run: npm ci
-      - name: Run frontend lint
-        run: npm run lint
-      - name: Run frontend tests
-        run: npm test -- --run
-      - name: Build frontend
-        run: npm run build
-    
-
-  engine-tests:
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.engine == 'true'
-    defaults:
-      run:
-        working-directory: engine
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: engine_test
-          POSTGRES_USER: engine_test
-          POSTGRES_PASSWORD: engine_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U engine_test -d engine_test"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 15
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.22.12"
-          cache-dependency-path: engine/go.sum
-
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
-        with:
-          version: "v4.3.0"
-
-      - name: Run Engine tests
-        run: go test -race -count=1 ./...
-        env:
-          ENGINE_TEST_DATABASE_URL: postgres://engine_test:engine_test@localhost:5432/engine_test?sslmode=disable
-
-  engine-image:
-    runs-on: ubuntu-latest
-    needs: [changes, engine-tests]
-    if: needs.engine-tests.result == 'success' && needs.changes.outputs.engine-components != '[]'
+  verify:
+    needs: plan
+    if: needs.plan.outputs.verify && needs.plan.outputs.verify != '[]'
     strategy:
       fail-fast: false
       matrix:
-        component: ${{ fromJSON(needs.changes.outputs.engine-components) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+        stack: ${{ fromJSON(needs.plan.outputs.verify) }}
+    uses: ./.github/workflows/verify.yml
+    with:
+      stack: ${{ matrix.stack }}
+      extended: ${{ needs.plan.outputs.mode != 'branch' }}
 
-      - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+  images:
+    needs: plan
+    if: needs.plan.outputs.build && needs.plan.outputs.build != '[]'
+    uses: ./.github/workflows/images.yml
+    with:
+      components: ${{ needs.plan.outputs.build }}
 
-      - name: Build Engine image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./engine
-          file: ./engine/${{ matrix.component }}/Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/openpage-${{ matrix.component }}:main
-            ghcr.io/${{ github.repository_owner }}/openpage-${{ matrix.component }}:${{ github.sha }}
-
-  backend-image:
-    runs-on: ubuntu-latest
-    needs: [changes, backend-tests]
+  # always() позволяет проверить результаты даже после сбоя или пропуска задания.
+  # Для verify и images статус skipped допустим только при пустой матрице в плане.
+  gate:
+    name: ${{ github.event_name == 'pull_request' && 'Quality Gate' || 'CI result' }}
+    needs: [plan, contracts, verify, images]
     if: >-
-      github.event_name == 'push' &&
-      needs.changes.outputs.backend == 'true'
+      always() && github.event_name != 'workflow_dispatch' && !github.event.deleted &&
+      (github.event_name == 'pull_request' || needs.plan.outputs.mode != 'duplicate')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Require every planned check, including integration
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "- \(.key) — \(.value.result)"' <<< "$JOBS" >> "$GITHUB_STEP_SUMMARY"
+          jq -e '
+            def expected($items):
+              ($items | fromjson) as $list |
+              if ($list | type) != "array" then error("Invalid plan")
+              elif $list == [] then "skipped" else "success" end;
+            .plan.outputs as $p |
+            .plan.result == "success" and .contracts.result == "success" and
+            (["branch", "pr", "release"] | index($p.mode) != null) and
+            .verify.result == expected($p.verify) and .images.result == expected($p.build)
+          ' <<< "$JOBS"
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        
-      - name: Build and push backend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./backend
-          target: production
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/openpage-backend:main
-            ghcr.io/${{ github.repository_owner }}/openpage-backend:${{ github.sha }}
-  
-  frontend-image:
-    runs-on: ubuntu-latest
-    needs: [changes, frontend-tests]
+  # Право записи в GHCR получает только это задание после успешных проверок main.
+  publish:
+    needs: [plan, images, gate]
     if: >-
-      github.event_name == 'push' &&
-      needs.changes.outputs.frontend == 'true'
+      always() && !cancelled() && github.event_name == 'push' && !github.event.repository.fork &&
+      github.ref == 'refs/heads/main' &&
+      needs.gate.result == 'success' && needs.images.result == 'success' && needs.plan.outputs.mode == 'release' &&
+      needs.plan.outputs.publish != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digests: ${{ steps.push.outputs.digests }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          path: candidates
+          merge-multiple: true
+          digest-mismatch: error
+      - id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+          CHECKSUMS: ${{ needs.images.outputs.checksums }}
+        run: bash .github/ci/publish.sh
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        
-      - name: Build and push frontend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          target: production
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/openpage-frontend:main
-            ghcr.io/${{ github.repository_owner }}/openpage-frontend:${{ github.sha }}
+  # При ручном откате пропускаем plan и publish. Предыдущие образы должны сохраниться в GHCR.
+  delivery:
+    needs: [plan, publish]
+    if: >-
+      always() && !cancelled() && !github.event.repository.fork && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.publish.result == 'success') ||
+       github.event_name == 'workflow_dispatch')
+    uses: ./.github/workflows/delivery.yml
+    with:
+      baseline: ${{ needs.plan.outputs.baseline }}
+      components: ${{ needs.plan.outputs.publish }}
+      digests: ${{ needs.publish.outputs.digests }}
+      rollback_from: ${{ inputs.rollback_from || '' }}
