@@ -5,18 +5,18 @@ import {
   useLocation,
 } from 'react-router-dom';
 
-import ProtectedRoute, { SessionLoading } from './auth/ProtectedRoute/ProtectedRoute.jsx';
+import ProtectedRoute, { SessionLoading } from './auth/ProtectedRoute.jsx';
 import useAuth from './auth/useAuth.js';
-import HubPage from './pages/hub/HubPage/HubPage.jsx';
-import ArticleEditorPage from './pages/knowledge/ArticleEditorPage/ArticleEditorPage.jsx';
-import ArticlePage from './pages/knowledge/ArticlePage/ArticlePage.jsx';
-import BookPage from './pages/knowledge/BookPage/BookPage.jsx';
-import KnowledgePage from './pages/knowledge/KnowledgePage/KnowledgePage.jsx';
-import LibraryPage from './pages/knowledge/LibraryPage/LibraryPage.jsx';
-import PublicAuthorPage from './pages/knowledge/PublicAuthorPage/PublicAuthorPage.jsx';
-import ReaderPage from './pages/knowledge/ReaderPage/ReaderPage.jsx';
-import LoginPage from './pages/LoginPage/LoginPage/LoginPage.jsx';
-import ProfilePage from './pages/ProfilePage/ProfilePage.jsx';
+import HubPage from './pages/hub/HubPage.jsx';
+import ArticleEditorPage from './pages/knowledge/articles/ArticleEditorPage.jsx';
+import ArticlePage from './pages/knowledge/articles/ArticlePage.jsx';
+import BookPage from './pages/knowledge/books/BookPage.jsx';
+import KnowledgePage from './pages/knowledge/KnowledgePage.jsx';
+import LibraryPage from './pages/knowledge/books/LibraryPage.jsx';
+import PublicAuthorPage from './pages/knowledge/authors/PublicAuthorPage.jsx';
+import ReaderPage from './pages/knowledge/reader/ReaderPage.jsx';
+import LoginPage from './pages/login/LoginPage.jsx';
+import ProfilePage from './pages/profile/ProfilePage.jsx';
 import ProjectCreatePage from './pages/projects/ProjectCreatePage.jsx';
 import ProjectsPage from './pages/projects/ProjectsPage.jsx';
 
@@ -26,6 +26,7 @@ function LoginRoute() {
   const destination = location.state?.from || '/hub';
 
   if (status === 'loading') return <SessionLoading />;
+  if (status === 'unavailable') return null;
   if (status === 'authenticated') return <Navigate to={destination} replace />;
   return <LoginPage />;
 }

@@ -1,13 +1,33 @@
-:8080 {
-    root * /srv
+{
+	log default {
+		output stdout
+		format filter {
+			wrap json
+			# В запросе и заголовках могут быть адреса клиентов, cookie и временные ссылки.
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+			}
+		}
+	}
+}
 
-    # Не подменяем отсутствующий модуль или шрифт HTML-страницей.
-    handle /assets/* {
-        file_server
-    }
-    handle {
-        header Cache-Control "no-cache"
-        try_files {path} /index.html
-        file_server
-    }
+:8080 {
+	root * /srv
+	log
+	log_append component frontend
+	log_append method {method}
+
+	# Не подменяем отсутствующий модуль или шрифт HTML-страницей.
+	handle /assets/* {
+		log_append resource asset
+		file_server
+	}
+	handle {
+		log_append resource app
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
 }

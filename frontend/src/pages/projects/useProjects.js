@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { getProjects } from '../../api/projects.js';
+import { useSessionRecovery } from '../../auth/useAuth.js';
 
 export default function useProjects() {
+  const recovery = useSessionRecovery();
   const [result, setResult] = useState({ projects: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -33,7 +35,7 @@ export default function useProjects() {
     return () => {
       active = false;
     };
-  }, [attempt]);
+  }, [attempt, recovery]);
 
   return { ...result, loading, error, reload };
 }

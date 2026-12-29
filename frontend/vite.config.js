@@ -5,7 +5,9 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'jsdom',
-    setupFiles: './src/test/setup.js',
+    setupFiles: './src/tests/setup.js',
+    // В тестах с намеренными сбоями API выводим журнал только при падении проверки.
+    silent: 'passed-only',
   },
   server: {
     // Браузер обращается к API через тот же origin.

@@ -1,4 +1,4 @@
-import { request } from './client.js';
+import { invalidResponse, request } from './client.js';
 
 function post(path, body) {
   return request(path, {
@@ -12,8 +12,10 @@ export function login(email, password) {
   return post('/login/', { email, password });
 }
 
-export function register(data) {
-  return post('/register/', data);
+export async function register(data) {
+  const result = await post('/register/', data);
+  if (typeof result?.email !== 'string' || !result.email.trim()) throw invalidResponse();
+  return result;
 }
 
 export function verifyEmail(email, code) {

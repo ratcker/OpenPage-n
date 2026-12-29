@@ -47,6 +47,7 @@ function readProject(form) {
     throw new Error('Включите хотя бы один сервис, frontend или backend.');
   }
 
+  // Переменные и секреты попадают в одно окружение сервиса, поэтому имена проверяем вместе.
   const usedKeys = new Set();
   return {
     name: fields.get('name').trim(),
@@ -173,6 +174,7 @@ export default function ProjectForm({ baseDomain, canSubmit }) {
       if (active.current) navigate('/projects', { replace: true, state: { notice: 'created' } });
     } catch (error) {
       if (!active.current) return;
+      // Проект уже мог сохраниться, даже если движок не подтвердил регистрацию.
       if (error.status === 503 && error.data?.project?.id) {
         navigate('/projects', { replace: true, state: { notice: 'saved' } });
       } else if (error.status === 409 && error.data?.code === 'project_limit') {

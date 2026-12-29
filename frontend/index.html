@@ -10,7 +10,7 @@
           document.documentElement.dataset.palette = 'sage';
           document.querySelector('meta[name="theme-color"]').content = '#f0f5ee';
         }
-      } catch { /* Storage is optional. */ }
+      } catch { /* Если хранилище недоступно, оставляем тему по умолчанию. */ }
     </script>
     <link rel="icon" type="image/svg+xml" href="/src/assets/logo.svg" />
     <meta

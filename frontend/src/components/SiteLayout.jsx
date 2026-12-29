@@ -1,5 +1,5 @@
-import Footer from './Footer/Footer.jsx';
-import Header from './Header/Header.jsx';
+import Footer from './Footer.jsx';
+import Header from './Header.jsx';
 
 export default function SiteLayout({ children }) {
   return (

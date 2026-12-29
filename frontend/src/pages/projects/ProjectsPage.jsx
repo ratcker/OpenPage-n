@@ -65,6 +65,7 @@ export default function ProjectsPage() {
   const createLink = <Link className="primary-button" to="/projects/new">Создать проект</Link>;
 
   useEffect(() => {
+    // Во время удаления продолжаем опрос даже после временного сбоя API.
     if (!shouldRefresh || loading || (error && !isDeleting)) return undefined;
     const timer = window.setTimeout(reload, 15000);
     return () => window.clearTimeout(timer);

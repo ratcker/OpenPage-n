@@ -36,7 +36,8 @@ function Build({ build, labels }) {
 export default function BuildHistory({ project, labels, reload }) {
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(null);
-  const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
@@ -44,22 +45,24 @@ export default function BuildHistory({ project, labels, reload }) {
     if (!open) return;
     let active = true;
     getBuilds(project.id).then((data) => {
-      if (active) setHistory(data);
+      if (!active) return;
+      setHistory(data);
+      setLoadFailed(false);
     }).catch(() => {
-      if (active) setError('История сборок недоступна.');
+      if (active) setLoadFailed(true);
     });
     return () => { active = false; };
   }, [open, project, refresh]);
 
   async function submit() {
     setBusy(true);
-    setError('');
+    setSubmitError('');
     try {
       await startBuild(project.id, history);
       setHistory(null);
       reload();
     } catch (e) {
-      setError(e.message);
+      setSubmitError(e.message);
     } finally {
       setRefresh((n) => n + 1);
       setBusy(false);
@@ -74,8 +77,9 @@ export default function BuildHistory({ project, labels, reload }) {
   return (
     <details className="project-technical build-history" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>Сборки и диагностика</summary>
-      {error && <p role="alert">{error}</p>}
-      {!history && !error && <p>Загружаем историю…</p>}
+      {submitError && <p role="alert">{submitError}</p>}
+      {loadFailed && <p role="alert">История сборок недоступна.</p>}
+      {!history && !loadFailed && <p>Загружаем историю…</p>}
       {history && !history.sha && <p>Ожидаем первую ревизию репозитория.</p>}
       {history?.sha && (
         <div className="ribbon-heading">

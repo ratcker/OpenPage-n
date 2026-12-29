@@ -2,6 +2,10 @@ import { createContext, useContext } from 'react';
 
 export const AuthContext = createContext(null);
 
+export function useSessionRecovery() {
+  return useContext(AuthContext)?.recovery ?? 0;
+}
+
 export default function useAuth() {
   const auth = useContext(AuthContext);
 
