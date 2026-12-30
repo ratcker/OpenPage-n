@@ -165,8 +165,8 @@ func TestWriteRejectsSymlinkDirectories(t *testing.T) {
 
 			writer := newWriter(t, config)
 			err := writer.Write(testContext(t), projectID, []generator.Manifest{deployment(t, projectID, 1)})
-			if err == nil || !strings.Contains(err.Error(), "symlink") {
-				t.Fatalf("expected symlink error, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), "символических ссылок") {
+				t.Fatalf("ожидалась ошибка о символической ссылке, получено %v", err)
 			}
 			entries, err := os.ReadDir(target)
 			if err != nil || len(entries) != 1 || entries[0].Name() != "keep" {
@@ -291,4 +291,27 @@ func testContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func TestWriteAfterInterruptedIndexUpdate(t *testing.T) {
+	config, _ := repository(t)
+	writer := newWriter(t, config)
+	ctx := testContext(t)
+	if err := writer.Write(ctx, projectID, []generator.Manifest{deployment(t, projectID, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	// После SIGKILL файл блокировки может остаться даже в чистой рабочей копии.
+	writeFile(t, config.LocalPath, ".git/index.lock", "busy", 0600)
+	before := git(t, config.LocalPath, "rev-parse", "HEAD")
+	next := []generator.Manifest{deployment(t, projectID, 2)}
+	if err := writer.Write(ctx, projectID, next); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := writer.MatchesRemote(ctx, projectID, next); err != nil || !ok {
+		t.Fatalf("remote publication missing: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(config.LocalPath, ".git/index.lock"))
+	if err != nil || string(data) != "busy" || git(t, config.LocalPath, "rev-parse", "HEAD") != before {
+		t.Fatal("writer modified a potentially active checkout")
+	}
 }

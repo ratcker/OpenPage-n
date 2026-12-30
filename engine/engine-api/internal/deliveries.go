@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	errDeliveryNotFound = errors.New("delivery not found")
-	errDeliveryConflict = errors.New("delivery state or publication attempt conflicts")
+	errDeliveryNotFound = errors.New("доставка не найдена")
+	errDeliveryConflict = errors.New("конфликт состояния доставки или попытки публикации")
 )
 
 type delivery struct {
@@ -71,7 +71,7 @@ func (a api) schedulerDeliveries(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	status := r.URL.Query().Get("status")
 	if status != "" && status != "review" {
-		writeError(w, http.StatusBadRequest, "status must be review or omitted")
+		writeError(w, http.StatusBadRequest, "укажите status=review или опустите параметр status")
 		return
 	}
 	deliveries, err := listDeliveries(ctx, a.db, status == "review")
@@ -90,7 +90,17 @@ func (a api) patchDelivery(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
+	record(w, "attempt", *input.Attempt)
+	if input.AttemptID != nil {
+		record(w, "attempt_id", *input.AttemptID)
+	}
 	d, err := updateDelivery(ctx, a.db, id, input)
+	if d.ProjectID != "" {
+		record(w, "project_id", d.ProjectID, "build_id", d.BuildID)
+	}
+	if err == nil {
+		record(w, "delivery_status", d.Status)
+	}
 	writeResult(w, http.StatusOK, d, err)
 }
 
@@ -98,29 +108,29 @@ func (input *deliveryPatch) validate() error {
 	switch input.Status {
 	case "publishing", "published", "pending", "superseded", "review":
 	default:
-		return errors.New("status must be publishing, published, pending, superseded, or review")
+		return errors.New("допустимые значения status — publishing, published, pending, superseded и review")
 	}
 	if input.Attempt == nil || *input.Attempt < 0 || (*input.Attempt == 0 && input.Status != "superseded") {
-		return errors.New("attempt must be positive, or zero when superseding an unstarted delivery")
+		return errors.New("значение attempt должно быть положительным, кроме замены ещё не начатой доставки, когда допустим ноль")
 	}
 	if *input.Attempt == 0 {
 		if input.AttemptID != nil {
-			return errors.New("attempt_id must be null or omitted when attempt is zero")
+			return errors.New("при attempt=0 пропустите поле attempt_id или укажите null")
 		}
 	} else {
 		if input.AttemptID == nil || !validate.UUID(strings.ToLower(*input.AttemptID)) {
-			return errors.New("attempt_id must be a UUID")
+			return errors.New("укажите attempt_id в формате UUID")
 		}
 		*input.AttemptID = strings.ToLower(*input.AttemptID)
 	}
 	if input.Status == "pending" && input.NextAttemptAt == nil {
-		return errors.New("next_attempt_at is required for pending")
+		return errors.New("для статуса pending укажите next_attempt_at")
 	}
 	if input.Status != "pending" && (input.LastError != nil || input.NextAttemptAt != nil || input.RequireCurrent) {
-		return errors.New("last_error, next_attempt_at and require_current=true are only accepted for pending")
+		return errors.New("параметры last_error, next_attempt_at и require_current=true допустимы только для статуса pending")
 	}
 	if input.LastError != nil && strings.ContainsRune(*input.LastError, 0) {
-		return errors.New("last_error must not contain a null character")
+		return errors.New("поле last_error не должно содержать нулевой символ")
 	}
 	if input.NextAttemptAt != nil {
 		*input.NextAttemptAt = input.NextAttemptAt.UTC().Truncate(time.Microsecond)
@@ -238,7 +248,7 @@ func (d *delivery) apply(input deliveryPatch) (bool, error) {
 			return false, nil
 		}
 		if d.Status == "publishing" {
-			reason := "Stale delivery: remote manifests differ and prior publication cannot be ruled out"
+			reason := "Доставка устарела. Манифесты в удалённом репозитории отличаются, но ранее они могли быть опубликованы"
 			d.Status, d.LastError = "review", &reason
 			return true, nil
 		}

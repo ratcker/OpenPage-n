@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,7 +22,6 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/ratcker/OpenPage-n/engine/engine-api/internal"
-	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 )
 
 const (
@@ -86,17 +84,13 @@ func postObservation(h http.Handler, id, previous string, revision int64, sha st
 }
 
 func TestRequestLog(t *testing.T) {
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	var logs strings.Builder
-	t.Setenv("ENGINE_LOG_LEVEL", "info")
-	logging.Setup("engine-api", &logs)
+	logs := captureRequests(t)
 	h := testHandler(nil)
 
 	expectStatus(t, request(h, "PATCH", buildsPath+"/private-path?private-query", "private-token", "private-body"), 401)
 	expectStatus(t, request(h, "PATCH", buildsPath+"/"+projectID, ciTestToken, "private-body"), 400)
 	out := logs.String()
-	for _, field := range []string{"component=engine-api", "level=WARN", "status=401", "status=400", "PATCH " + buildsPath + "/{id}", "id=" + projectID, "duration="} {
+	for _, field := range []string{"\"component\":\"engine-api\"", "\"level\":\"WARN\"", "\"status\":401", "\"status\":400", "PATCH " + buildsPath + "/{id}", "\"build_id\":\"" + projectID, "\"duration_ms\":"} {
 		if !strings.Contains(out, field) {
 			t.Errorf("missing %q in request log", field)
 		}
@@ -109,11 +103,7 @@ func TestRequestLog(t *testing.T) {
 func TestIdleRequestsStayQuiet(t *testing.T) {
 	db, _ := testDB(t)
 	h := testHandler(db)
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	var logs strings.Builder
-	t.Setenv("ENGINE_LOG_LEVEL", "info")
-	logging.Setup("engine-api", &logs)
+	logs := captureRequests(t)
 
 	expectStatus(t, request(h, "GET", listPath, watcherTestToken, ""), 200)
 	expectStatus(t, request(h, "POST", claimPath, ciTestToken, ""), 204)
@@ -121,7 +111,7 @@ func TestIdleRequestsStayQuiet(t *testing.T) {
 		t.Error("idle requests should be quiet at INFO")
 	}
 	expectStatus(t, postProject(h, projectID, repoURL, true), 201)
-	if !strings.Contains(logs.String(), "status=201") || strings.Contains(logs.String(), repoURL) {
+	if !strings.Contains(logs.String(), "\"status\":201") || strings.Contains(logs.String(), repoURL) {
 		t.Error("expected a registration log without the repository URL")
 	}
 }

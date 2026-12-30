@@ -92,7 +92,7 @@ func verifyRun(run, expected *unstructured.Unstructured) error {
 	if run.GetName() != expected.GetName() || run.GetNamespace() != namespace ||
 		run.GetAPIVersion() != expected.GetAPIVersion() || run.GetKind() != expected.GetKind() || run.GetUID() == "" ||
 		!containsEntries(run.GetLabels(), expected.GetLabels()) {
-		return fmt.Errorf("%s %s has unexpected ownership", expected.GetKind(), expected.GetName())
+		return fmt.Errorf("у ресурса %s %s другой владелец", expected.GetKind(), expected.GetName())
 	}
 	if expected.GetKind() == "Pod" {
 		return verifyPodSpec(run, expected)
@@ -100,14 +100,14 @@ func verifyRun(run, expected *unstructured.Unstructured) error {
 
 	spec, _, err := unstructured.NestedMap(run.Object, "spec")
 	if err != nil || spec == nil {
-		return fmt.Errorf("PipelineRun %s has invalid spec", expected.GetName())
+		return fmt.Errorf("у PipelineRun %s некорректная спецификация", expected.GetName())
 	}
 	want, _, _ := unstructured.NestedMap(expected.Object, "spec")
 	for _, candidate := range []map[string]any{spec, want} {
 		normalizeRunSpec(candidate)
 	}
 	if !reflect.DeepEqual(spec, want) {
-		return fmt.Errorf("PipelineRun %s has unexpected spec", expected.GetName())
+		return fmt.Errorf("спецификация PipelineRun %s отличается от ожидаемой", expected.GetName())
 	}
 	return nil
 }
@@ -144,18 +144,18 @@ func normalizeRunSpec(spec map[string]any) {
 func succeededCondition(run *unstructured.Unstructured) (string, error) {
 	conditions, _, err := unstructured.NestedSlice(run.Object, "status", "conditions")
 	if err != nil {
-		return "", errors.New("invalid PipelineRun conditions")
+		return "", errors.New("некорректный список условий PipelineRun")
 	}
 	var status string
 	for _, condition := range conditions {
 		fields, ok := condition.(map[string]any)
 		if !ok {
-			return "", errors.New("invalid PipelineRun condition")
+			return "", errors.New("некорректное условие PipelineRun")
 		}
 		if fields["type"] == "Succeeded" {
 			value, _ := fields["status"].(string)
 			if status != "" || (value != "True" && value != "False" && value != "Unknown") {
-				return "", errors.New("invalid Succeeded condition")
+				return "", errors.New("некорректное условие Succeeded")
 			}
 			status = value
 		}
@@ -166,13 +166,13 @@ func succeededCondition(run *unstructured.Unstructured) (string, error) {
 func imageResult(run *unstructured.Unstructured, repository string) (string, error) {
 	results, _, err := unstructured.NestedSlice(run.Object, "status", "results")
 	if err != nil {
-		return "", errors.New("invalid PipelineRun results")
+		return "", errors.New("некорректный список результатов PipelineRun")
 	}
 	values := map[string]string{}
 	for _, result := range results {
 		fields, ok := result.(map[string]any)
 		if !ok {
-			return "", errors.New("invalid PipelineRun result")
+			return "", errors.New("некорректный результат PipelineRun")
 		}
 		name, _ := fields["name"].(string)
 		if name != "image-digest" && name != "image-reference" {
@@ -180,13 +180,13 @@ func imageResult(run *unstructured.Unstructured, repository string) (string, err
 		}
 		value, ok := fields["value"].(string)
 		if _, duplicate := values[name]; !ok || duplicate {
-			return "", fmt.Errorf("invalid or duplicate PipelineRun result %s", name)
+			return "", fmt.Errorf("некорректный или повторяющийся результат PipelineRun %s", name)
 		}
 		values[name] = value
 	}
 	digest, ref := values["image-digest"], values["image-reference"]
 	if !digestPattern.MatchString(digest) || ref != repository+"@"+digest {
-		return "", errors.New("PipelineRun image results do not match the expected repository and digest")
+		return "", errors.New("репозиторий или дайджест собранного образа не соответствует ожидаемому")
 	}
 	return ref, nil
 }

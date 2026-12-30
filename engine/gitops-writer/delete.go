@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
@@ -16,7 +16,7 @@ import (
 func (w *Writer) DeleteProject(ctx context.Context, projectID string) error {
 	projectID = strings.ToLower(projectID)
 	if !validate.UUID(projectID) {
-		return errors.New("invalid project UUID")
+		return errors.New("некорректный UUID проекта")
 	}
 	ref := "refs/heads/" + w.config.Branch
 	if _, err := w.git(ctx, "", "check-ref-format", ref); err != nil {
@@ -42,11 +42,11 @@ func (w *Writer) DeleteProject(ctx context.Context, projectID string) error {
 		return err
 	}
 	if len(entry) == 0 {
-		slog.Info("Проект уже отсутствует в GitOps", "project_id", projectID)
+		logging.Project(ctx, projectID).Info("Проект уже отсутствует в GitOps", "event", "gitops.absent")
 		return nil
 	}
 	if !bytes.HasPrefix(entry, []byte("040000 tree ")) {
-		return errors.New("the project path in GitOps is not a directory")
+		return errors.New("путь проекта в GitOps не указывает на каталог")
 	}
 	if err := os.RemoveAll(filepath.Join(repo, path)); err != nil {
 		return err
@@ -59,8 +59,8 @@ func (w *Writer) DeleteProject(ctx context.Context, projectID string) error {
 	}
 	entry, err = isolated.gitOutput(ctx, repo, "ls-tree", "-z", "FETCH_HEAD", "--", path)
 	if err != nil || len(entry) != 0 {
-		return errors.Join(pushErr, err, errors.New("remote project removal was not confirmed"))
+		return errors.Join(pushErr, err, errors.New("удаление проекта из удалённого репозитория не подтверждено"))
 	}
-	slog.Info("Удаление проекта из GitOps подтверждено", "project_id", projectID)
+	logging.Project(ctx, projectID).Info("Удаление проекта из GitOps подтверждено", "event", "gitops.deleted")
 	return nil
 }

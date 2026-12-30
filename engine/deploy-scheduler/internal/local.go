@@ -42,14 +42,14 @@ type localRelease struct {
 func localManifests(id string, manifests []generator.Manifest) (localRelease, error) {
 	var release localRelease
 	if !validate.UUID(id) {
-		return release, errors.New("invalid project UUID")
+		return release, errors.New("некорректный UUID проекта")
 	}
 	namespace := "openpage-" + id
 	for _, m := range manifests {
 		obj := &unstructured.Unstructured{}
 		data, err := yaml.ToJSON([]byte(m.Content))
 		if err != nil || obj.UnmarshalJSON(data) != nil || obj.GetName() == "" {
-			return release, errors.New("invalid local manifest")
+			return release, errors.New("некорректный локальный манифест")
 		}
 		labels := obj.GetLabels()
 		if labels == nil {
@@ -59,7 +59,7 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 		obj.SetLabels(labels)
 		if obj.GetKind() == "Namespace" {
 			if obj.GetAPIVersion() != "v1" || obj.GetName() != namespace || labels["openpage/project-id"] != id || release.namespace != nil {
-				return release, errors.New("incorrect project namespace")
+				return release, errors.New("неверное пространство имён проекта")
 			}
 			release.namespace = obj
 			continue
@@ -71,17 +71,17 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 			}
 		case "PersistentVolumeClaim":
 			if err := unstructured.SetNestedField(obj.Object, "local-path", "spec", "storageClassName"); err != nil {
-				return release, errors.New("invalid project storage claim")
+				return release, errors.New("некорректная заявка на том проекта")
 			}
 		}
 		resource, known := localResources[obj.GetKind()]
 		if !known || obj.GetAPIVersion() != resource.GroupVersion().String() || obj.GetNamespace() != namespace {
-			return release, errors.New("unexpected local manifest type or namespace")
+			return release, errors.New("неожиданный тип или пространство имён локального манифеста")
 		}
 		// Вычисляем хеш до того, как Kubernetes заполнит поля по умолчанию.
 		spec, err := obj.MarshalJSON()
 		if err != nil {
-			return release, errors.New("cannot serialize local resource")
+			return release, errors.New("не удалось сериализовать локальный ресурс")
 		}
 		annotations := obj.GetAnnotations()
 		if annotations == nil {
@@ -92,7 +92,7 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 		release.objects = append(release.objects, obj)
 	}
 	if release.namespace == nil || len(release.objects) == 0 {
-		return release, errors.New("incomplete project release")
+		return release, errors.New("неполный набор ресурсов для выпуска проекта")
 	}
 	return release, nil
 }
@@ -102,7 +102,7 @@ func localIngress(route *unstructured.Unstructured) error {
 	hosts, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
 	if len(hosts) != 1 || len(rules) == 0 {
-		return errors.New("invalid project route")
+		return errors.New("некорректный маршрут проекта")
 	}
 	var paths []any
 	for _, item := range rules {
@@ -110,14 +110,14 @@ func localIngress(route *unstructured.Unstructured) error {
 		matches, _, _ := unstructured.NestedSlice(rule, "matches")
 		refs, _, _ := unstructured.NestedSlice(rule, "backendRefs")
 		if len(matches) != 1 || len(refs) != 1 {
-			return errors.New("expected one match and backend per project route")
+			return errors.New("у каждого маршрута проекта должны быть одно условие и один целевой сервис")
 		}
 		match, _ := matches[0].(map[string]any)
 		ref, _ := refs[0].(map[string]any)
 		path, _, _ := unstructured.NestedString(match, "path", "value")
 		kind, _, _ := unstructured.NestedString(match, "path", "type")
 		if kind != "PathPrefix" || path == "" || ref["name"] == nil || ref["port"] == nil {
-			return errors.New("unsupported local route")
+			return errors.New("неподдерживаемый локальный маршрут")
 		}
 		service := map[string]any{"name": ref["name"], "port": map[string]any{"number": ref["port"]}}
 		paths = append(paths, map[string]any{
@@ -140,10 +140,10 @@ func (c localCluster) namespace(ctx context.Context, id string) (*unstructured.U
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errors.New("could not check local namespace")
+		return nil, errors.New("не удалось проверить локальное пространство имён")
 	}
 	if ns.GetUID() == "" || ns.GetName() != name || ns.GetLabels()["openpage/project-id"] != id || ns.GetLabels()[localOwner] != id {
-		return nil, errors.New("local namespace ownership mismatch")
+		return nil, errors.New("локальное пространство имён принадлежит другому владельцу")
 	}
 	return ns, nil
 }
@@ -151,7 +151,7 @@ func (c localCluster) namespace(ctx context.Context, id string) (*unstructured.U
 func (c localCluster) Write(ctx context.Context, id string, manifests []generator.Manifest) error {
 	ok, err := c.reconcile(ctx, id, manifests, true)
 	if err == nil && !ok {
-		return errors.New("Kubernetes did not confirm the entire local release")
+		return errors.New("Kubernetes подтвердил не все ресурсы локального выпуска")
 	}
 	return err
 }
@@ -177,11 +177,11 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 		}
 		ns, err = c.client.Resource(namespaces).Create(ctx, release.namespace, metav1.CreateOptions{})
 		if err != nil {
-			return false, fmt.Errorf("create local namespace: %s", apierrors.ReasonForError(err))
+			return false, fmt.Errorf("не удалось создать локальное пространство имён: %s", apierrors.ReasonForError(err))
 		}
 	}
 	if ns.GetDeletionTimestamp() != nil {
-		return false, errors.New("project namespace is terminating")
+		return false, errors.New("пространство имён проекта удаляется")
 	}
 	desired := make(map[string]string)
 	for _, obj := range release.objects {
@@ -191,7 +191,7 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 			resource := c.client.Resource(localResources[kind]).Namespace(ns.GetName())
 			_, err := resource.Apply(ctx, name, obj, metav1.ApplyOptions{FieldManager: "openpage-local"})
 			if err != nil {
-				return false, fmt.Errorf("apply %s/%s: %s", kind, name, apierrors.ReasonForError(err))
+				return false, fmt.Errorf("не удалось применить %s/%s: %s", kind, name, apierrors.ReasonForError(err))
 			}
 		}
 	}
@@ -199,7 +199,7 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 		resource := c.client.Resource(gvr).Namespace(ns.GetName())
 		list, err := resource.List(ctx, metav1.ListOptions{LabelSelector: localOwner + "=" + id})
 		if err != nil {
-			return false, fmt.Errorf("list local %s: %s", kind, apierrors.ReasonForError(err))
+			return false, fmt.Errorf("не удалось получить список локальных ресурсов %s: %s", kind, apierrors.ReasonForError(err))
 		}
 		for i := range list.Items {
 			obj := &list.Items[i]
@@ -219,11 +219,11 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 			}
 			uid := obj.GetUID()
 			if obj.GetLabels()[localOwner] != id || uid == "" {
-				return false, errors.New("local resource ownership mismatch")
+				return false, errors.New("локальный ресурс принадлежит другому владельцу")
 			}
 			err := resource.Delete(ctx, obj.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 			if err != nil && !apierrors.IsNotFound(err) {
-				return false, fmt.Errorf("prune %s: %s", key, apierrors.ReasonForError(err))
+				return false, fmt.Errorf("не удалось удалить устаревший ресурс %s: %s", key, apierrors.ReasonForError(err))
 			}
 		}
 	}
@@ -232,7 +232,7 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 
 func (c localCluster) runStep(ctx context.Context, id, step string) (bool, error) {
 	if !validate.UUID(id) {
-		return false, errors.New("invalid project UUID")
+		return false, errors.New("некорректный UUID проекта")
 	}
 	switch step {
 	case "gitops", "argocd", "ghcr":
@@ -250,7 +250,7 @@ func (c localCluster) runStep(ctx context.Context, id, step string) (bool, error
 					Preconditions: &metav1.Preconditions{UID: &uid},
 				})
 				if err != nil && !apierrors.IsNotFound(err) {
-					return false, errors.New("could not delete local namespace")
+					return false, errors.New("не удалось удалить локальное пространство имён")
 				}
 			}
 			return false, nil
@@ -261,6 +261,6 @@ func (c localCluster) runStep(ctx context.Context, id, step string) (bool, error
 		})
 		return !live && err == nil, err
 	default:
-		return false, errors.New("unknown cleanup step")
+		return false, errors.New("неизвестный шаг очистки")
 	}
 }

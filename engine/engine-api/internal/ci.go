@@ -15,10 +15,10 @@ import (
 )
 
 var (
-	errBuildNotFound = errors.New("build not found")
-	errBuildConflict = errors.New("build state, PipelineRun, digest, or cleanup conflicts")
-	errBuildService  = errors.New("service must be present in config_snapshot")
-	errImageDigests  = errors.New("image_digests must contain valid immutable image references for services in the snapshot")
+	errBuildNotFound = errors.New("сборка не найдена")
+	errBuildConflict = errors.New("конфликт состояния сборки, PipelineRun, дайджеста образа или данных об очистке")
+	errBuildService  = errors.New("сервис должен присутствовать в config_snapshot")
+	errImageDigests  = errors.New("для сервисов из снимка конфигурации укажите в image_digests ссылки на образы с фиксированными дайджестами")
 )
 
 type claimedBuild struct {
@@ -38,7 +38,7 @@ type serviceMap[T any] map[string]T
 func (m *serviceMap[T]) Scan(value any) error {
 	data, ok := value.([]byte)
 	if !ok {
-		return errors.New("expected JSONB service map")
+		return errors.New("ожидался объект JSONB с данными сервисов")
 	}
 	return json.Unmarshal(data, m)
 }
@@ -49,6 +49,9 @@ func (m serviceMap[T]) Value() (driver.Value, error) {
 }
 
 type buildState struct {
+	projectID          string
+	attempt            int
+	deliveryID         string
 	Diagnostics        serviceMap[buildlog.Log] `json:"diagnostics,omitempty"`
 	ID                 string                   `json:"id"`
 	Status             string                   `json:"status"`
@@ -76,6 +79,9 @@ func (a api) buildHandler(query func(context.Context, *sql.DB) (claimedBuild, er
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if err == nil {
+			record(w, "project_id", build.ProjectID, "build_id", build.ID, "attempt", build.Attempt)
+		}
 		writeResult(w, http.StatusOK, build, err)
 	}
 }
@@ -87,24 +93,24 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if len(input.PipelineRuns) == 0 && len(input.ImageDigests) == 0 &&
 		len(input.PipelineRunCleanup) == 0 && input.Status == nil && input.FailedService == nil {
-		writeError(w, http.StatusBadRequest, "pipeline_runs, image_digests, pipeline_run_cleanup, failed_service, or status is required")
+		writeError(w, http.StatusBadRequest, "укажите хотя бы одно поле из списка pipeline_runs, image_digests, pipeline_run_cleanup, failed_service, status")
 		return
 	}
 	for service, log := range input.Diagnostics {
 		raw, _ := json.Marshal(log)
 		if !log.Valid() || len(raw) > 4096 || (input.ImageDigests[service] == "" && (input.FailedService == nil || *input.FailedService != service)) {
-			writeError(w, http.StatusBadRequest, "invalid build diagnostics")
+			writeError(w, http.StatusBadRequest, "некорректные данные диагностики сборки")
 			return
 		}
 	}
 	for _, name := range input.PipelineRuns {
 		if !validate.DNSName(name) {
-			writeError(w, http.StatusBadRequest, "PipelineRun names must be Kubernetes DNS names")
+			writeError(w, http.StatusBadRequest, "имена PipelineRun должны соответствовать правилам Kubernetes для DNS-имён")
 			return
 		}
 	}
 	if input.Status != nil && *input.Status != "succeeded" && *input.Status != "failed" {
-		writeError(w, http.StatusBadRequest, "status must be succeeded or failed")
+		writeError(w, http.StatusBadRequest, "допустимые значения status — succeeded и failed")
 		return
 	}
 	for _, image := range input.ImageDigests {
@@ -115,7 +121,7 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	for _, cleaned := range input.PipelineRunCleanup {
 		if !cleaned {
-			writeError(w, http.StatusBadRequest, "pipeline_run_cleanup only accepts true confirmations")
+			writeError(w, http.StatusBadRequest, "в pipeline_run_cleanup для подтверждения очистки допустимо только значение true")
 			return
 		}
 	}
@@ -123,6 +129,15 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 	build, err := updateBuild(ctx, a.db, id, input)
+	if build.projectID != "" {
+		record(w, "project_id", build.projectID, "attempt", build.attempt)
+	}
+	if err == nil {
+		record(w, "build_status", build.Status)
+		if build.deliveryID != "" {
+			record(w, "delivery_id", build.deliveryID)
+		}
+	}
 	writeResult(w, http.StatusOK, build, err)
 }
 
@@ -208,9 +223,9 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 
 	var snapshot []byte
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, status, pipeline_runs, image_digests, pipeline_run_cleanup, config_snapshot, failed_service, diagnostics
+		SELECT project_id, attempt, id, status, pipeline_runs, image_digests, pipeline_run_cleanup, config_snapshot, failed_service, diagnostics
 		FROM builds WHERE id = $1 FOR UPDATE`, id).Scan(
-		&build.ID, &build.Status, &build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &snapshot, &build.FailedService, &build.Diagnostics)
+		&build.projectID, &build.attempt, &build.ID, &build.Status, &build.PipelineRuns, &build.ImageDigests, &build.PipelineRunCleanup, &snapshot, &build.FailedService, &build.Diagnostics)
 	if errors.Is(err, sql.ErrNoRows) {
 		return build, errBuildNotFound
 	}
@@ -261,13 +276,14 @@ func updateBuild(ctx context.Context, db *sql.DB, id string, input buildPatch) (
 		}
 	}
 	if build.Status == "succeeded" {
-		if _, err := tx.ExecContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			INSERT INTO deliveries (id, build_id, status)
 			SELECT gen_random_uuid(), b.id,
 			       CASE WHEN e.observed_revision = p.observed_revision THEN 'pending' ELSE 'superseded' END
 			FROM builds b JOIN projects p ON p.id = b.project_id
 			JOIN source_events e ON e.id = b.source_event_id
-			WHERE b.id = $1 AND p.lifecycle = 'active'`, id); err != nil {
+			WHERE b.id = $1 AND p.lifecycle = 'active' RETURNING id`, id).Scan(&build.deliveryID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return build, err
 		}
 	}
@@ -336,7 +352,7 @@ func (b *buildState) apply(input buildPatch, services map[string]serviceConfig) 
 			}
 			continue
 		}
-		if !running {
+		if !running || b.PipelineRuns[service] == "" {
 			return false, errBuildConflict
 		}
 		b.ImageDigests[service] = digest
@@ -368,6 +384,13 @@ func (b *buildState) apply(input buildPatch, services map[string]serviceConfig) 
 	}
 	if b.FailedService != nil && b.ImageDigests[*b.FailedService] != "" {
 		return false, errBuildConflict
+	}
+	// После перезапуска адаптер читает только сохранённый результат.
+	// Удалённый PipelineRun без результата оставил бы очередь в состоянии running.
+	for service := range input.PipelineRunCleanup {
+		if b.ImageDigests[service] == "" && b.FailedService == nil {
+			return false, errBuildConflict
+		}
 	}
 	if input.Status == nil || *input.Status == b.Status {
 		return changed, nil

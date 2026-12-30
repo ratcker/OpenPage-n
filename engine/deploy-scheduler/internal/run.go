@@ -30,39 +30,39 @@ func Run(interval, apiTimeout, renderTimeout, gitTimeout time.Duration) error {
 	defer lock.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s.logger.Info("Запуск планировщика", "interval", interval, "cleanup", s.cleanup != nil)
+	s.logger.Info("Запуск планировщика", "event", "process.starting", "interval", interval, "cleanup", s.cleanup != nil)
 	s.run(ctx, interval)
-	s.logger.Info("Планировщик остановлен")
+	s.logger.Info("Планировщик остановлен", "event", "process.stopped")
 	return nil
 }
 
 func configureScheduler(apiTimeout, renderTimeout, gitTimeout time.Duration) (scheduler, error) {
 	engineToken, djangoToken := os.Getenv("ENGINE_SCHEDULER_TOKEN"), os.Getenv("DJANGO_SCHEDULER_TOKEN")
 	if engineToken == djangoToken {
-		return scheduler{}, errors.New("set distinct ENGINE_SCHEDULER_TOKEN and DJANGO_SCHEDULER_TOKEN")
+		return scheduler{}, errors.New("задайте разные значения ENGINE_SCHEDULER_TOKEN и DJANGO_SCHEDULER_TOKEN")
 	}
 	engine, err := newAPIClient(envDefault("ENGINE_API_URL", "http://127.0.0.1:4444"), engineToken, apiTimeout)
 	if err != nil {
-		return scheduler{}, fmt.Errorf("Engine API configuration: %w", err)
+		return scheduler{}, fmt.Errorf("ошибка настройки Engine API: %w", err)
 	}
 	django, err := newAPIClient(os.Getenv("DJANGO_API_URL"), djangoToken, apiTimeout)
 	if err != nil {
-		return scheduler{}, fmt.Errorf("Django API configuration: %w", err)
+		return scheduler{}, fmt.Errorf("ошибка настройки API Django: %w", err)
 	}
 	state := os.Getenv("SCHEDULER_STATE_DIR")
 	if state == "" {
-		return scheduler{}, errors.New("set SCHEDULER_STATE_DIR to a persistent directory outside the checkout")
+		return scheduler{}, errors.New("укажите в SCHEDULER_STATE_DIR постоянный каталог вне рабочей копии репозитория")
 	}
 	state, err = filepath.Abs(state)
 	if err != nil {
-		return scheduler{}, errors.New("invalid SCHEDULER_STATE_DIR")
+		return scheduler{}, errors.New("неверное значение SCHEDULER_STATE_DIR")
 	}
 	if err := os.MkdirAll(state, 0700); err != nil {
-		return scheduler{}, fmt.Errorf("create scheduler state directory: %w", err)
+		return scheduler{}, fmt.Errorf("не удалось создать каталог состояния планировщика: %w", err)
 	}
 	chart := envDefault("SCHEDULER_CHART_DIR", "charts/openpage-app")
 	if info, err := os.Stat(filepath.Join(chart, "Chart.yaml")); err != nil || !info.Mode().IsRegular() {
-		return scheduler{}, errors.New("SCHEDULER_CHART_DIR must contain Chart.yaml")
+		return scheduler{}, errors.New("в каталоге SCHEDULER_CHART_DIR должен быть файл Chart.yaml")
 	}
 	s := scheduler{engine: engine, django: django, chart: chart, stateDir: state,
 		renderTimeout: renderTimeout, gitTimeout: gitTimeout, logger: slog.Default()}
@@ -78,7 +78,7 @@ func configureScheduler(apiTimeout, renderTimeout, gitTimeout time.Duration) (sc
 
 	exclusive, err := strconv.ParseBool(envDefault("GITOPS_EXCLUSIVE_PROJECT_PATHS", "false"))
 	if err != nil {
-		return scheduler{}, errors.New("GITOPS_EXCLUSIVE_PROJECT_PATHS must be a boolean")
+		return scheduler{}, errors.New("GITOPS_EXCLUSIVE_PROJECT_PATHS должен иметь логическое значение")
 	}
 	writer, err := gitops.New(gitops.Config{
 		RepoURL: os.Getenv("GITOPS_REPO_URL"), Branch: os.Getenv("GITOPS_BRANCH"),
@@ -86,15 +86,15 @@ func configureScheduler(apiTimeout, renderTimeout, gitTimeout time.Duration) (sc
 		AuthorName: os.Getenv("GITOPS_AUTHOR_NAME"), AuthorEmail: os.Getenv("GITOPS_AUTHOR_EMAIL"),
 	})
 	if err != nil {
-		return scheduler{}, fmt.Errorf("GitOps Writer configuration: %w", err)
+		return scheduler{}, fmt.Errorf("ошибка настройки GitOps Writer: %w", err)
 	}
 	repo, err := filepath.Abs(os.Getenv("GITOPS_REPO_DIR"))
 	if err != nil {
-		return scheduler{}, errors.New("invalid GITOPS_REPO_DIR")
+		return scheduler{}, errors.New("неверное значение GITOPS_REPO_DIR")
 	}
 	rel, err := filepath.Rel(repo, state)
 	if err != nil || filepath.IsLocal(rel) {
-		return scheduler{}, errors.New("SCHEDULER_STATE_DIR must be outside the checkout")
+		return scheduler{}, errors.New("каталог SCHEDULER_STATE_DIR должен находиться вне рабочей копии репозитория")
 	}
 	s.cleanup, err = configureCleanup(writer, state, apiTimeout, gitTimeout, engineToken, djangoToken)
 	if err != nil {
@@ -111,19 +111,19 @@ func configureCleanup(writer *gitops.Writer, state string, apiTimeout, gitTimeou
 		return nil, nil
 	}
 	if kubeconfig == "" || tokenFile == "" {
-		return nil, errors.New("cleanup requires SCHEDULER_CLEANUP_KUBECONFIG and SCHEDULER_GHCR_TOKEN_FILE")
+		return nil, errors.New("для очистки нужны SCHEDULER_CLEANUP_KUBECONFIG и SCHEDULER_GHCR_TOKEN_FILE")
 	}
 	rawToken, err := os.ReadFile(tokenFile)
 	if err != nil {
-		return nil, errors.New("could not read GitHub Packages token file")
+		return nil, errors.New("не удалось прочитать файл с токеном GitHub Packages")
 	}
 	token := strings.TrimSpace(string(rawToken))
 	if token == engineToken || token == djangoToken {
-		return nil, errors.New("GitHub Packages must have a separate token")
+		return nil, errors.New("для GitHub Packages нужен отдельный токен")
 	}
 	ghcr, err := newAPIClient("https://api.github.com", token, apiTimeout)
 	if err != nil {
-		return nil, errors.New("invalid GitHub Packages token")
+		return nil, errors.New("некорректный токен GitHub Packages")
 	}
 	client, err := schedulerKubeClient(kubeconfig, apiTimeout)
 	if err != nil {
@@ -136,12 +136,12 @@ func configureCleanup(writer *gitops.Writer, state string, apiTimeout, gitTimeou
 func schedulerKubeClient(kubeconfig string, apiTimeout time.Duration) (dynamic.Interface, error) {
 	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {
-		return nil, errors.New("could not load Scheduler Kubernetes configuration")
+		return nil, errors.New("не удалось загрузить конфигурацию Kubernetes для планировщика")
 	}
 	config.Timeout = apiTimeout
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
-		return nil, errors.New("could not initialize Scheduler Kubernetes client")
+		return nil, errors.New("не удалось создать клиент Kubernetes для планировщика")
 	}
 	return client, nil
 }

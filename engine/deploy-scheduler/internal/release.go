@@ -13,8 +13,6 @@ import (
 
 const postgresImage = "docker.io/library/postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
 
-var ()
-
 type snapshot struct {
 	Hostname string `json:"hostname"`
 	Services map[string]struct {
@@ -37,13 +35,13 @@ type postgresSettings struct {
 
 func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error) {
 	if !validate.UUID(d.ProjectID) || !validate.SHA(d.SHA) || d.ConfigRevision <= 0 {
-		return generator.ReleaseSpec{}, errors.New("invalid delivery revision")
+		return generator.ReleaseSpec{}, errors.New("некорректная ревизия доставки")
 	}
 	if len(d.Config.Services) == 0 || len(d.Config.Services) != len(d.Images) {
-		return generator.ReleaseSpec{}, errors.New("configured services do not match image digests")
+		return generator.ReleaseSpec{}, errors.New("список сервисов в конфигурации не совпадает со списком дайджестов образов")
 	}
 	if _, exists := d.Config.Env["DB_PASSWORD"]; exists {
-		return generator.ReleaseSpec{}, errors.New("DB_PASSWORD must be a secret")
+		return generator.ReleaseSpec{}, errors.New("DB_PASSWORD нужно передавать как секрет")
 	}
 	spec := generator.ReleaseSpec{
 		Project: generator.ProjectSpec{ID: d.ProjectID, Hostname: d.Config.Hostname, SourceSHA: d.SHA,
@@ -68,14 +66,14 @@ func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error
 		}
 		image := d.Images[service.name]
 		if config.Port < 1 || config.Port > 65535 || !validate.ImageReference(image) {
-			return generator.ReleaseSpec{}, fmt.Errorf("invalid port or image reference for %s", service.name)
+			return generator.ReleaseSpec{}, fmt.Errorf("неверный порт или ссылка на образ сервиса %s", service.name)
 		}
 		env := map[string]string{}
 		maps.Copy(env, d.Config.Env)
 		secretEnv := map[string]generator.SecretKeyRef{}
 		for key := range d.Config.Secrets {
 			if _, exists := env[key]; exists {
-				return generator.ReleaseSpec{}, errors.New("runtime env and secrets contain a duplicate name")
+				return generator.ReleaseSpec{}, errors.New("в env и secrets повторяется имя переменной")
 			}
 			secretEnv[key] = generator.SecretKeyRef{Name: "runtime-secrets", Key: key}
 		}
@@ -84,7 +82,7 @@ func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error
 		spec.Routes = append(spec.Routes, generator.RouteSpec{Path: service.route, Service: service.name})
 	}
 	if len(spec.Services) != len(d.Config.Services) {
-		return generator.ReleaseSpec{}, errors.New("snapshot contains an unsupported service")
+		return generator.ReleaseSpec{}, errors.New("снимок конфигурации содержит неподдерживаемый сервис")
 	}
 	if !d.Config.PostgreSQL.Enabled {
 		return spec, nil
@@ -92,13 +90,13 @@ func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error
 
 	if db == nil || db.Host != "postgresql" || db.Port != 5432 || db.Database != "app" ||
 		db.User != "app" || db.EncryptedPassword == "" {
-		return generator.ReleaseSpec{}, errors.New("Django PostgreSQL settings do not match the chart contract")
+		return generator.ReleaseSpec{}, errors.New("настройки PostgreSQL из Django не соответствуют требованиям чарта")
 	}
 	for _, key := range []string{"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 		_, env := d.Config.Env[key]
 		_, secret := d.Config.Secrets[key]
 		if env || secret {
-			return generator.ReleaseSpec{}, errors.New("runtime config contains a reserved PostgreSQL variable")
+			return generator.ReleaseSpec{}, errors.New("в конфигурации используется зарезервированная переменная PostgreSQL")
 		}
 	}
 	ref := generator.SecretKeyRef{Name: "db-credentials", Key: "password"}
@@ -137,10 +135,10 @@ func renderDelivery(ctx context.Context, chart string, d delivery, db *postgresS
 	// Ошибки Helm могут содержать значения из конфигурации проекта.
 	manifests, err := generator.Render(ctx, chart, namespace, namespace, values)
 	if err != nil {
-		return nil, errors.New("manifest rendering failed")
+		return nil, errors.New("не удалось сформировать манифесты")
 	}
 	if len(manifests) == 0 {
-		return nil, errors.New("chart rendered no manifests")
+		return nil, errors.New("чарт не сформировал ни одного манифеста")
 	}
 	return manifests, nil
 }

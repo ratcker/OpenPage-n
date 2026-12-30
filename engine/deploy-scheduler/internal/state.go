@@ -32,7 +32,7 @@ func (s scheduler) loadAttempt(d delivery) ([]generator.Manifest, error) {
 		return nil, nil
 	}
 	if len(saved.Manifests) == 0 {
-		return nil, errors.New("saved manifest record is empty")
+		return nil, errors.New("запись о сохранённых манифестах пуста")
 	}
 	return saved.Manifests, nil
 }
@@ -50,7 +50,7 @@ func readState(dir, name string, limit int64, dst any) error {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, dst) != nil {
-		return errors.New("invalid or oversized scheduler state")
+		return errors.New("данные состояния планировщика повреждены или превышают допустимый размер")
 	}
 	return nil
 }
@@ -82,16 +82,16 @@ func lockScheduler(stateDir string) (*os.File, error) {
 	path := filepath.Join(stateDir, "scheduler.lock")
 	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
-		return nil, errors.New("could not open Scheduler state lock")
+		return nil, errors.New("не удалось открыть файл блокировки состояния планировщика")
 	}
 	file := os.NewFile(uintptr(fd), path)
 	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
 		file.Close()
-		return nil, errors.New("Scheduler state lock must be a regular file")
+		return nil, errors.New("для блокировки состояния планировщика нужен обычный файл")
 	}
 	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
-		return nil, errors.New("Scheduler state directory is already locked or cannot be locked")
+		return nil, errors.New("каталог состояния планировщика уже заблокирован или недоступен для блокировки")
 	}
 	return file, nil
 }

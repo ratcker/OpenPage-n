@@ -37,8 +37,8 @@ func TestInvalidRemoteSHAResponse(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fakeGit(t, "printf '%s\\n' '"+test.output+"'")
 			_, err := watcher.RemoteSHA(context.Background(), testRepository)
-			if err == nil || err.Error() != "invalid git ls-remote response" {
-				t.Fatalf("got %v, want invalid response", err)
+			if err == nil || err.Error() != "некорректный ответ git ls-remote" {
+				t.Fatalf("ожидалась ошибка о некорректном ответе, получено %v", err)
 			}
 		})
 	}
@@ -90,5 +90,33 @@ func TestInvalidInput(t *testing.T) {
 		if _, err := watcher.RemoteSHA(context.Background(), repository); err == nil {
 			t.Errorf("accepted invalid repository URL %q", repository)
 		}
+	}
+}
+
+func TestCancelStopsGitHelper(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "started")
+	finished := filepath.Join(dir, "finished")
+	// Проверяем отмену не только оболочки, но и запущенного ею транспорта.
+	fakeGit(t, "(echo ready > '"+ready+"'; sleep 0.6; echo late > '"+finished+"') & wait")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := watcher.RemoteSHA(ctx, testRepository); done <- err }()
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("helper did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected result: %v", err)
+	}
+	if _, err := os.Stat(finished); !os.IsNotExist(err) {
+		t.Fatal("Git helper outlived its parent")
 	}
 }

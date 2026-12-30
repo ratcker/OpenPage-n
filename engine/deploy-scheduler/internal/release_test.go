@@ -18,6 +18,7 @@ func sampleDelivery(t *testing.T) delivery {
 	var d delivery
 	if err := json.Unmarshal([]byte(`{
 		"id":"b67a7810-ccbc-4ed0-85d5-bd89b10d3bc8",
+		"build_id":"2a27af28-fc7c-4c94-b3fd-4c2070ce9060",
 		"project_id":"0812951a-c377-4045-8c09-83595bd5222d",
 		"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","config_revision":4,
 		"config_snapshot":{"hostname":"demo.example.org","services":{"frontend":{"port":8080},"backend":{"port":8000}},"env":{"LOG_LEVEL":"info"}},

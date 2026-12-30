@@ -116,7 +116,7 @@ func TestVerifyRunRejectsSpecChangesAfterDefaulting(t *testing.T) {
 				sections[param["name"].(string)] = param
 			}
 			sections[tc.section][tc.field] = tc.value
-			if err := verifyRun(run, expected); err == nil || !strings.Contains(err.Error(), "unexpected spec") {
+			if err := verifyRun(run, expected); err == nil || !strings.Contains(err.Error(), "отличается от ожидаемой") {
 				t.Fatalf("expected a spec mismatch, got %v", err)
 			}
 		})

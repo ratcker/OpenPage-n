@@ -12,7 +12,7 @@ func TestRunRejectsSharedToken(t *testing.T) {
 	t.Setenv("DJANGO_SCHEDULER_TOKEN", "test-shared")
 
 	err := deployscheduler.Run(time.Second, time.Second, time.Second, time.Second)
-	if err == nil || err.Error() != "set distinct ENGINE_SCHEDULER_TOKEN and DJANGO_SCHEDULER_TOKEN" {
-		t.Fatalf("unexpected startup result: %v", err)
+	if err == nil || err.Error() != "задайте разные значения ENGINE_SCHEDULER_TOKEN и DJANGO_SCHEDULER_TOKEN" {
+		t.Fatalf("неожиданный результат запуска: %v", err)
 	}
 }

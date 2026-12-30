@@ -1,6 +1,6 @@
 BEGIN;
 
--- The old field cannot identify a service when a snapshot contains two.
+-- По старому полю нельзя определить сервис, если в снимке их два.
 DO $$
 BEGIN
     IF EXISTS (

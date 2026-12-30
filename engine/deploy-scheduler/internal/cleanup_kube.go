@@ -49,7 +49,7 @@ func (k kubeCleaner) applicationGone(ctx context.Context, id string) (bool, erro
 		return true, nil
 	}
 	if err != nil {
-		return false, errors.New("could not check Argo CD Application")
+		return false, errors.New("не удалось проверить Application в Argo CD")
 	}
 	return false, nil
 }
@@ -59,11 +59,11 @@ func (k kubeCleaner) cleanNamespace(ctx context.Context, id string) (bool, error
 	target := k.client.Resource(namespaces)
 	ns, err := target.Get(ctx, name, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return false, errors.New("could not check project namespace")
+		return false, errors.New("не удалось проверить пространство имён проекта")
 	}
 	exists := err == nil
 	if exists && (ns.GetName() != name || ns.GetUID() == "" || ns.GetLabels()["openpage/project-id"] != id) {
-		return false, errors.New("Kubernetes did not confirm namespace identity")
+		return false, errors.New("Kubernetes не подтвердил идентификатор пространства имён")
 	}
 
 	file := cleanupFile(id)
@@ -79,7 +79,7 @@ func (k kubeCleaner) cleanNamespace(ctx context.Context, id string) (bool, error
 		}
 	}
 	if exists && inventory.NamespaceUID != ns.GetUID() {
-		return false, errors.New("project namespace UID changed during cleanup")
+		return false, errors.New("при очистке изменился UID пространства имён проекта")
 	}
 
 	before := len(inventory.PVs) + len(inventory.Volumes)
@@ -91,7 +91,7 @@ func (k kubeCleaner) cleanNamespace(ctx context.Context, id string) (bool, error
 	if first || shouldDelete || before != len(inventory.PVs)+len(inventory.Volumes) {
 		// Сохраняем идентификаторы до удаления namespace, когда ещё видны PVC.
 		if err := saveState(k.stateDir, file, inventory); err != nil {
-			return false, errors.New("could not save storage inventory")
+			return false, errors.New("не удалось сохранить перечень ресурсов хранилища")
 		}
 	}
 	if exists {
@@ -99,7 +99,7 @@ func (k kubeCleaner) cleanNamespace(ctx context.Context, id string) (bool, error
 			uid := inventory.NamespaceUID
 			err := target.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 			if err != nil && !apierrors.IsNotFound(err) {
-				return false, errors.New("could not request project namespace deletion")
+				return false, errors.New("не удалось запросить удаление пространства имён проекта")
 			}
 		}
 		return false, nil
@@ -122,7 +122,7 @@ func (k kubeCleaner) collectStorage(ctx context.Context, namespace string, exist
 		}
 	})
 	if err != nil && (exists || !apierrors.IsNotFound(err)) {
-		return false, errors.New("could not list project PVCs")
+		return false, errors.New("не удалось получить список PVC проекта")
 	}
 	err = listObjects(ctx, k.client.Resource(persistentVolumes), func(pv *unstructured.Unstructured) {
 		name := pv.GetName()
@@ -137,7 +137,7 @@ func (k kubeCleaner) collectStorage(ctx context.Context, namespace string, exist
 		}
 	})
 	if err != nil {
-		return false, errors.New("could not list persistent volumes")
+		return false, errors.New("не удалось получить список постоянных томов")
 	}
 	err = listObjects(ctx, k.client.Resource(longhorn("volumes")).Namespace(longhornNamespace), func(volume *unstructured.Unstructured) {
 		name := volume.GetName()
@@ -148,7 +148,7 @@ func (k kubeCleaner) collectStorage(ctx context.Context, namespace string, exist
 		live = live || inventory.Volumes[name]
 	})
 	if err != nil {
-		return false, errors.New("could not list Longhorn volumes")
+		return false, errors.New("не удалось получить список томов Longhorn")
 	}
 	return live, nil
 }
@@ -160,7 +160,7 @@ func (k kubeCleaner) storageDependentsGone(ctx context.Context, inventory *stora
 			found = found || inventory.PVs[field(a, "spec", "source", "persistentVolumeName")]
 		})
 		if err != nil {
-			return false, errors.New("could not list Kubernetes volume attachments")
+			return false, errors.New("не удалось получить список подключений томов Kubernetes")
 		}
 	}
 	if found || len(inventory.Volumes) == 0 {
@@ -180,7 +180,7 @@ func (k kubeCleaner) storageDependentsGone(ctx context.Context, inventory *stora
 			found = found || inventory.Volumes[volume]
 		})
 		if err != nil {
-			return false, fmt.Errorf("could not list Longhorn %s", spec.resource)
+			return false, fmt.Errorf("не удалось получить список ресурсов Longhorn типа %s", spec.resource)
 		}
 		if found {
 			return false, nil
@@ -220,7 +220,7 @@ func loadInventory(dir, name string) (*storageInventory, error) {
 		return nil, nil
 	}
 	if err != nil || inventory.PVs == nil || inventory.Volumes == nil {
-		return nil, errors.New("invalid storage inventory")
+		return nil, errors.New("некорректный перечень ресурсов хранилища")
 	}
 	return &inventory, nil
 }

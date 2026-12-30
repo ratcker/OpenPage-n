@@ -15,14 +15,14 @@ spec:
     {{- range .Values.routes }}
     {{- $service := get $.Values.services .service }}
     {{- if not $service }}
-      {{- fail (printf "route %q references unknown service %q" .path .service) }}
+      {{- fail (printf "маршрут %q ссылается на неизвестный сервис %q" .path .service) }}
     {{- end }}
     {{- if not $service.port }}
-      {{- fail (printf "route %q requires a port on service %q" .path .service) }}
+      {{- fail (printf "для маршрута %q укажите порт сервиса %q" .path .service) }}
     {{- end }}
     {{- $path := trimSuffix "/" .path }}
     {{- if hasKey $paths $path }}
-      {{- fail (printf "duplicate route path prefix %q" .path) }}
+      {{- fail (printf "повторяется префикс пути маршрута %q" .path) }}
     {{- end }}
     {{- $_ := set $paths $path true }}
     - matches:

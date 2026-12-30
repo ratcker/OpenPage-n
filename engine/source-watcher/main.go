@@ -15,7 +15,7 @@ func main() {
 	logging.Setup("source-watcher", os.Stdout)
 	config, err := parseCLI(os.Args[1:])
 	if err != nil {
-		slog.Error("Неверные параметры запуска", "error", err)
+		slog.Error("Неверные параметры запуска", "event", "config.invalid")
 		os.Exit(2)
 	}
 
@@ -25,7 +25,7 @@ func main() {
 	}
 	api, err := watcher.NewClient(apiURL, os.Getenv("ENGINE_WATCHER_TOKEN"))
 	if err != nil {
-		slog.Error("Не удалось настроить клиент Engine API", "error", err)
+		slog.Error("Не удалось настроить клиент Engine API", "event", "process.failed", "error", err)
 		os.Exit(2)
 	}
 
@@ -33,9 +33,9 @@ func main() {
 	defer stop()
 
 	logger := slog.Default()
-	logger.Info("Запуск наблюдения за проектами", "interval", config.interval, "timeout", config.timeout, "once", config.once)
+	logger.Info("Запуск наблюдения за проектами", "event", "process.starting", "interval", config.interval, "timeout", config.timeout, "once", config.once)
 	if err := watcher.Run(ctx, api, config.interval, config.timeout, config.once, logger); err != nil {
 		os.Exit(1)
 	}
-	logger.Info("Наблюдение остановлено")
+	logger.Info("Наблюдение остановлено", "event", "process.stopped")
 }

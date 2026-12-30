@@ -15,7 +15,7 @@ func TestRunRejectsMissingKubeconfig(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "missing")
 	err := ciadapter.Run(path, time.Second, time.Second, time.Second)
-	if err == nil || err.Error() != "could not load Kubernetes configuration" {
-		t.Fatalf("unexpected startup result: %v", err)
+	if err == nil || err.Error() != "не удалось загрузить конфигурацию Kubernetes" {
+		t.Fatalf("неожиданный результат запуска: %v", err)
 	}
 }

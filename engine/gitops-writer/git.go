@@ -5,18 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ratcker/OpenPage-n/engine/internal/command"
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 )
 
 var (
-	errDirtyCheckout  = errors.New("local GitOps checkout is dirty")
-	errNonFastForward = errors.New("local GitOps checkout cannot be fast-forwarded")
+	errDirtyCheckout  = errors.New("в рабочей копии GitOps есть незафиксированные изменения")
+	errNonFastForward = errors.New("рабочую копию GitOps нельзя обновить в режиме fast-forward")
 )
 
 func (w *Writer) syncRepository(ctx context.Context) (string, error) {
@@ -38,7 +40,7 @@ func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 		}
 	}
 	if ok, err := isDirectory(filepath.Join(repo, ".git")); err != nil || !ok {
-		return "", errors.New("local path must be a standalone Git clone")
+		return "", errors.New("локальный путь должен указывать на отдельный клон репозитория Git")
 	}
 	top, err := w.git(ctx, repo, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -49,7 +51,7 @@ func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if top != resolved {
-		return "", errors.New("local path does not match the Git working tree")
+		return "", errors.New("локальный путь не совпадает с корнем рабочей копии Git")
 	}
 	fetchURL, err := w.git(ctx, repo, "remote", "get-url", "--all", "origin")
 	if err != nil {
@@ -60,7 +62,7 @@ func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if fetchURL != w.config.RepoURL || pushURL != w.config.RepoURL {
-		return "", errors.New("local origin does not match the configured repository")
+		return "", errors.New("адрес origin не совпадает с адресом репозитория в настройках")
 	}
 
 	branchRef := "refs/heads/" + w.config.Branch
@@ -69,7 +71,14 @@ func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if head != branchRef {
-		return "", errors.New("local checkout is not on the configured branch")
+		return "", errors.New("в рабочей копии выбрана другая ветка")
+	}
+	// После аварийной остановки Git мог оставить index.lock. Он также может
+	// принадлежать живому процессу, поэтому не удаляем его и работаем в отдельном клоне.
+	if _, err := os.Lstat(filepath.Join(repo, ".git", "index.lock")); err == nil {
+		return "", errDirtyCheckout
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	status, err := w.git(ctx, repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignored")
 	if err != nil {
@@ -86,7 +95,7 @@ func (w *Writer) syncRepository(ctx context.Context) (string, error) {
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return "", errNonFastForward
 		}
-		return "", fmt.Errorf("local branch cannot be fast-forwarded: %w", err)
+		return "", fmt.Errorf("не удалось обновить локальную ветку в режиме fast-forward: %w", err)
 	}
 	if _, err := w.git(ctx, repo, "merge", "--ff-only", "FETCH_HEAD"); err != nil {
 		return "", err
@@ -115,7 +124,7 @@ func (w *Writer) publish(ctx context.Context, projectID, message string) error {
 		return err
 	}
 	if _, err := w.git(ctx, repo, "diff", "--cached", "--quiet", "--", path); err == nil {
-		slog.Info("Манифесты в GitOps уже актуальны", "project_id", projectID)
+		logging.Project(ctx, projectID).Info("Манифесты в GitOps уже актуальны", "event", "gitops.unchanged")
 		return nil
 	} else {
 		var exit *exec.ExitError
@@ -129,7 +138,7 @@ func (w *Writer) publish(ctx context.Context, projectID, message string) error {
 	_, err := w.git(ctx, repo, "push", "--no-follow-tags", "--recurse-submodules=no",
 		"origin", "HEAD:refs/heads/"+w.config.Branch)
 	if err == nil {
-		slog.Info("Изменения отправлены в GitOps", "project_id", projectID)
+		logging.Project(ctx, projectID).Info("Изменения отправлены в GitOps", "event", "gitops.pushed")
 	}
 	return err
 }
@@ -140,18 +149,10 @@ func (w *Writer) git(ctx context.Context, dir string, args ...string) (string, e
 }
 
 func (w *Writer) gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := command.New(ctx, "git", args...)
 	cmd.Dir = dir
 	// stderr может содержать чувствительные данные из SSH или удалённых хуков.
 	cmd.Stderr = io.Discard
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != syscall.ESRCH {
-			return err
-		}
-		return os.ErrProcessDone
-	}
-	cmd.WaitDelay = 2 * time.Second
 	// Переменные Git из окружения могут перенаправить команду в другой репозиторий.
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "GIT_") {
@@ -178,7 +179,7 @@ func (w *Writer) gitOutput(ctx context.Context, dir string, args ...string) ([]b
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return nil, fmt.Errorf("git %s: %w", args[0], err)
+		return nil, fmt.Errorf("ошибка команды git %s: %w", args[0], err)
 	}
 	return out, nil
 }
@@ -192,7 +193,7 @@ func lockRepository(ctx context.Context, path string) (*os.File, error) {
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		file.Close()
-		return nil, errors.New("repository lock must be a regular file")
+		return nil, errors.New("файл блокировки репозитория должен быть обычным файлом")
 	}
 
 	ticker := time.NewTicker(50 * time.Millisecond)

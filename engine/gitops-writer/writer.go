@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
 )
@@ -36,17 +36,17 @@ func New(config Config) (*Writer, error) {
 		config.Branch = "main"
 	}
 	if strings.HasPrefix(config.Branch, "-") {
-		return nil, errors.New("invalid Git branch")
+		return nil, errors.New("некорректное имя ветки Git")
 	}
 	if config.LocalPath == "" || strings.TrimSpace(config.AuthorName) == "" || strings.TrimSpace(config.AuthorEmail) == "" {
-		return nil, errors.New("local path, author name and author email are required")
+		return nil, errors.New("укажите локальный путь, имя и адрес электронной почты автора")
 	}
 	local, err := filepath.Abs(config.LocalPath)
 	if err != nil {
 		return nil, err
 	}
 	if filepath.Dir(local) == local {
-		return nil, errors.New("local path must not be the filesystem root")
+		return nil, errors.New("локальный путь не должен указывать на корень файловой системы")
 	}
 	config.LocalPath = local
 
@@ -55,10 +55,10 @@ func New(config Config) (*Writer, error) {
 		if !strings.HasPrefix(config.RepoURL, "ssh://") &&
 			(!scp || host == "" || path == "" || strings.HasPrefix(path, ":") ||
 				strings.ContainsAny(host, "/\\") || strings.Contains(config.RepoURL, "://")) {
-			return nil, errors.New("repository URL must use SSH or be an absolute local path")
+			return nil, errors.New("укажите SSH-адрес репозитория или абсолютный локальный путь")
 		}
 		if config.SSHKeyPath == "" {
-			return nil, errors.New("SSH key path is required for an SSH repository")
+			return nil, errors.New("для репозитория с доступом по SSH укажите путь к ключу")
 		}
 		config.SSHKeyPath, err = filepath.Abs(config.SSHKeyPath)
 		if err != nil {
@@ -66,7 +66,7 @@ func New(config Config) (*Writer, error) {
 		}
 		info, err := os.Stat(config.SSHKeyPath)
 		if err != nil || !info.Mode().IsRegular() {
-			return nil, errors.New("SSH key must be an accessible regular file")
+			return nil, errors.New("SSH-ключ должен быть доступным для чтения обычным файлом")
 		}
 	} else {
 		config.RepoURL = filepath.Clean(config.RepoURL)
@@ -83,7 +83,7 @@ func (w *Writer) Write(ctx context.Context, projectID string, manifests []genera
 		return err
 	}
 	if _, err := w.git(ctx, "", "check-ref-format", "refs/heads/"+w.config.Branch); err != nil {
-		return fmt.Errorf("check configured Git branch: %w", err)
+		return fmt.Errorf("не удалось проверить указанную ветку Git: %w", err)
 	}
 	repo := w.config.LocalPath
 	if err := os.MkdirAll(filepath.Dir(repo), 0755); err != nil {
@@ -91,14 +91,14 @@ func (w *Writer) Write(ctx context.Context, projectID string, manifests []genera
 	}
 	lock, err := lockRepository(ctx, repo+".lock")
 	if err != nil {
-		return fmt.Errorf("lock local repository: %w", err)
+		return fmt.Errorf("не удалось заблокировать локальный репозиторий: %w", err)
 	}
 	defer lock.Close()
 
 	base, err := w.syncRepository(ctx)
 	if errors.Is(err, errDirtyCheckout) || errors.Is(err, errNonFastForward) {
 		// Незавершённую публикацию трудно отличить от ручных правок. Сохраняем рабочую копию.
-		slog.Warn("Для публикации нужна отдельная копия GitOps", "project_id", projectID, "reason", err)
+		logging.Project(ctx, projectID).Warn("Для публикации нужна отдельная копия GitOps", "event", "gitops.isolated", "reason", err)
 		dir, err := os.MkdirTemp(filepath.Dir(repo), ".gitops-recovery-")
 		if err != nil {
 			return err
@@ -120,31 +120,31 @@ func (w *Writer) Write(ctx context.Context, projectID string, manifests []genera
 
 func projectFiles(projectID string, manifests []generator.Manifest) (map[string]string, error) {
 	if !validate.UUID(projectID) {
-		return nil, errors.New("invalid project UUID")
+		return nil, errors.New("некорректный UUID проекта")
 	}
 	if len(manifests) == 0 {
-		return nil, errors.New("at least one manifest is required")
+		return nil, errors.New("нужен хотя бы один манифест")
 	}
 	files := make(map[string]string, len(manifests))
 	namespace := "openpage-" + projectID
 	for i, manifest := range manifests {
 		parsed, err := generator.ParseManifest(manifest.Content)
 		if err != nil || parsed != manifest {
-			return nil, fmt.Errorf("manifest %d has invalid YAML or mismatched metadata", i+1)
+			return nil, fmt.Errorf("в манифесте %d некорректный YAML или несогласованные метаданные", i+1)
 		}
 		if manifest.Kind == "Namespace" {
 			if manifest.APIVersion != "v1" || manifest.Namespace != "" || manifest.Name != namespace {
-				return nil, fmt.Errorf("manifest %d must define the project namespace", i+1)
+				return nil, fmt.Errorf("манифест %d должен определять пространство имён проекта", i+1)
 			}
 		} else if manifest.Namespace != namespace {
-			return nil, fmt.Errorf("manifest %d must belong to the project namespace", i+1)
+			return nil, fmt.Errorf("манифест %d должен принадлежать пространству имён проекта", i+1)
 		}
 		name, err := generator.ManifestFilename(manifest)
 		if err != nil {
-			return nil, fmt.Errorf("manifest %d has invalid filename metadata", i+1)
+			return nil, fmt.Errorf("в манифесте %d некорректные метаданные для имени файла", i+1)
 		}
 		if _, exists := files[name]; exists {
-			return nil, fmt.Errorf("manifest %d has a duplicate filename", i+1)
+			return nil, fmt.Errorf("имя файла манифеста %d уже занято", i+1)
 		}
 		files[name] = manifest.Content
 	}
@@ -212,10 +212,10 @@ func (w *Writer) writeProject(ctx context.Context, base, projectID string, files
 			restoreErr = os.Rename(previous, project)
 		}
 		if recoveryErr := errors.Join(resetErr, restoreErr); recoveryErr != nil {
-			slog.Error("Не удалось восстановить рабочую копию GitOps", "project_id", projectID)
-			return errors.Join(err, fmt.Errorf("recover local repository: %w", recoveryErr))
+			logging.Project(ctx, projectID).Error("Не удалось восстановить рабочую копию GitOps", "event", "gitops.restore_failed")
+			return errors.Join(err, fmt.Errorf("не удалось восстановить локальный репозиторий: %w", recoveryErr))
 		}
-		slog.Warn("Рабочая копия GitOps восстановлена после ошибки публикации", "project_id", projectID)
+		logging.Project(ctx, projectID).Warn("Рабочая копия GitOps восстановлена после ошибки публикации", "event", "gitops.restored")
 		return err
 	}
 	return os.RemoveAll(previous)
@@ -230,7 +230,7 @@ func isDirectory(path string) (bool, error) {
 		return false, err
 	}
 	if !info.IsDir() {
-		return false, fmt.Errorf("%s must be a directory without a symlink", path)
+		return false, fmt.Errorf("путь %s должен указывать на каталог без символических ссылок", path)
 	}
 	return true, nil
 }

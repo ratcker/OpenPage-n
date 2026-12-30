@@ -37,10 +37,10 @@ func TestCLI(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "-interval", "45s", "-timeout", "5s", "-once")
 		out, err := cmd.CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "interval=45s timeout=5s once=true") {
+		if err != nil || !strings.Contains(string(out), `"interval":"45s","timeout":"5s","once":true`) {
 			t.Fatalf("one-time check failed: %v\n%s", err, out)
 		}
-		if !strings.Contains(string(out), "level=DEBUG") || !strings.Contains(string(out), "projects=0 failed=0") || strings.Contains(string(out), testToken) {
+		if !strings.Contains(string(out), `"level":"DEBUG"`) || !strings.Contains(string(out), `"projects":0,"failed":0`) || strings.Contains(string(out), testToken) {
 			t.Error("expected a debug summary without the API token")
 		}
 	})

@@ -116,15 +116,15 @@ type ExecProbe struct {
 func BuildValues(spec ReleaseSpec) ([]byte, error) {
 	switch {
 	case strings.TrimSpace(spec.Project.ID) == "":
-		return nil, errors.New("project.id is required")
+		return nil, errors.New("укажите project.id")
 	case strings.TrimSpace(spec.Project.Hostname) == "":
-		return nil, errors.New("project.hostname is required")
+		return nil, errors.New("укажите project.hostname")
 	case strings.TrimSpace(spec.Project.SourceSHA) == "":
-		return nil, errors.New("project.sourceSHA is required")
+		return nil, errors.New("укажите project.sourceSHA")
 	case strings.TrimSpace(spec.Project.ConfigRevision) == "":
-		return nil, errors.New("project.configRevision is required")
+		return nil, errors.New("укажите project.configRevision")
 	case len(spec.Services) == 0:
-		return nil, errors.New("at least one service is required")
+		return nil, errors.New("укажите хотя бы один сервис")
 	}
 
 	names := make([]string, 0, len(spec.Services))
@@ -136,30 +136,30 @@ func BuildValues(spec ReleaseSpec) ([]byte, error) {
 		service := spec.Services[name]
 		switch {
 		case strings.TrimSpace(name) == "":
-			return nil, errors.New("service name is required")
+			return nil, errors.New("укажите имя сервиса")
 		case strings.TrimSpace(service.Image) == "":
-			return nil, fmt.Errorf("service %q: image is required", name)
+			return nil, errors.New("укажите образ сервиса")
 		case strings.TrimSpace(service.Resources.Requests.CPU) == "" || strings.TrimSpace(service.Resources.Requests.Memory) == "":
-			return nil, fmt.Errorf("service %q: resource requests require cpu and memory", name)
+			return nil, errors.New("в requests сервиса укажите cpu и memory")
 		case strings.TrimSpace(service.Resources.Limits.CPU) == "" || strings.TrimSpace(service.Resources.Limits.Memory) == "":
-			return nil, fmt.Errorf("service %q: resource limits require cpu and memory", name)
+			return nil, errors.New("в limits сервиса укажите cpu и memory")
 		}
 	}
 	for i, route := range spec.Routes {
 		if strings.TrimSpace(route.Path) == "" || strings.TrimSpace(route.Service) == "" {
-			return nil, fmt.Errorf("route %d: path and service are required", i+1)
+			return nil, fmt.Errorf("для маршрута %d укажите path и service", i+1)
 		}
 	}
 	if len(spec.Routes) != 0 && (strings.TrimSpace(spec.Gateway.Name) == "" || strings.TrimSpace(spec.Gateway.Namespace) == "") {
-		return nil, errors.New("gateway.name and gateway.namespace are required when routes are present")
+		return nil, errors.New("при наличии маршрутов укажите gateway.name и gateway.namespace")
 	}
-	for name, secret := range spec.SealedSecrets {
+	for _, secret := range spec.SealedSecrets {
 		if len(secret.EncryptedData) == 0 {
-			return nil, fmt.Errorf("sealed secret %q: encryptedData is required", name)
+			return nil, errors.New("в SealedSecret укажите encryptedData")
 		}
-		for key, value := range secret.EncryptedData {
+		for _, value := range secret.EncryptedData {
 			if !validate.SealedValue(value) {
-				return nil, fmt.Errorf("sealed secret %q key %q: expected a Sealed Secrets ciphertext", name, key)
+				return nil, errors.New("ожидалось значение, зашифрованное с помощью Sealed Secrets")
 			}
 		}
 	}

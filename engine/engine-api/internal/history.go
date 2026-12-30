@@ -58,6 +58,9 @@ func (a api) rebuild(w http.ResponseWriter, r *http.Request, id string) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 	build, err := enqueue(ctx, a.db, id, input)
+	if err == nil {
+		record(w, "build_id", build, "attempt", 1)
+	}
 	writeResult(w, http.StatusAccepted, map[string]string{"id": build}, err)
 }
 

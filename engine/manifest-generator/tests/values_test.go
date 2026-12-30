@@ -151,18 +151,18 @@ func TestBuildValuesMissingData(t *testing.T) {
 		{"project.hostname", func(spec *manifestgenerator.ReleaseSpec) { spec.Project.Hostname = "" }},
 		{"project.sourceSHA", func(spec *manifestgenerator.ReleaseSpec) { spec.Project.SourceSHA = "" }},
 		{"project.configRevision", func(spec *manifestgenerator.ReleaseSpec) { spec.Project.ConfigRevision = "" }},
-		{"at least one service", func(spec *manifestgenerator.ReleaseSpec) { spec.Services = nil }},
-		{"image is required", func(spec *manifestgenerator.ReleaseSpec) {
+		{"хотя бы один сервис", func(spec *manifestgenerator.ReleaseSpec) { spec.Services = nil }},
+		{"укажите образ сервиса", func(spec *manifestgenerator.ReleaseSpec) {
 			service := spec.Services["web-ui"]
 			service.Image = ""
 			spec.Services["web-ui"] = service
 		}},
-		{"resource requests", func(spec *manifestgenerator.ReleaseSpec) {
+		{"в requests сервиса укажите cpu и memory", func(spec *manifestgenerator.ReleaseSpec) {
 			service := spec.Services["web-ui"]
 			service.Resources.Requests.Memory = ""
 			spec.Services["web-ui"] = service
 		}},
-		{"route 1", func(spec *manifestgenerator.ReleaseSpec) { spec.Routes[0].Path = "" }},
+		{"для маршрута 1", func(spec *manifestgenerator.ReleaseSpec) { spec.Routes[0].Path = "" }},
 		{"gateway.namespace", func(spec *manifestgenerator.ReleaseSpec) { spec.Gateway.Namespace = "" }},
 	} {
 		t.Run(test.want, func(t *testing.T) {
@@ -209,7 +209,7 @@ func TestBuildValuesRejectsPlaintextSecrets(t *testing.T) {
 			"db-credentials": {EncryptedData: map[string]string{"password": value}},
 		}
 		values, err := manifestgenerator.BuildValues(spec)
-		if values != nil || err == nil || !strings.Contains(err.Error(), "expected a Sealed Secrets ciphertext") ||
+		if values != nil || err == nil || !strings.Contains(err.Error(), "ожидалось значение, зашифрованное с помощью Sealed Secrets") ||
 			strings.Contains(err.Error(), value) {
 			t.Fatal("expected ciphertext validation to reject the input without revealing it")
 		}

@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 export HOME=$work
 mkdir "$work/empty"
 
-# Trivy metadata is UTC RFC3339. Use the database build time for the age limit.
+# Метаданные Trivy записаны в UTC. Возраст базы считаем от времени её сборки.
 timestamp() {
     value=$(sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([0-9-]*\)T\([0-9:]*\)\([.][0-9]*\)\{0,1\}Z".*/\1 \2/p' "$2")
     test -n "$value" && date -u -d "$value" +%s
@@ -24,7 +24,7 @@ usable() {
         test "$downloaded" -le "$now" && test "$((now-updated))" -lt 129600
 }
 
-# One writer per PVC. A killed writer can only leave an incomplete inactive slot.
+# На один PVC допускаем одну запись. При сбое пострадает только неактивная копия базы.
 exec 9>"$cache/lock"
 flock -x 9
 active=a
@@ -38,7 +38,7 @@ refresh() {
     rm -rf "$target" || return 1
     trivy image --cache-dir "$target" --timeout 3m --no-progress --download-db-only || return 1
     usable "$target" && test "$updated" -ge "$previous" || return 1
-    # Open the downloaded DB with the pinned scanner before publishing it.
+    # Перед переключением проверяем, что сканер может открыть новую базу.
     trivy fs --cache-dir "$target" --skip-db-update --cache-backend memory --scanners vuln \
         --skip-version-check --offline-scan "$work/empty" >/dev/null || return 1
     (cd "$target" && sha256sum db/metadata.json db/trivy.db > checksums) || return 1
@@ -61,7 +61,7 @@ else
     exit 1
 fi
 
-# Persist only the vulnerability DB. Reports and artifact analysis belong to this scan.
+# На томе хранится только база уязвимостей. Отчёт и результаты анализа нужны до конца проверки.
 report=$work/report.json
 if test -n "${LOCAL_REPOSITORY:-}"; then
     digest=$(head -c 73 /output/digest)

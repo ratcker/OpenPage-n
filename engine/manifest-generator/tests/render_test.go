@@ -71,7 +71,7 @@ func TestRender(t *testing.T) {
 		name, old, replacement, message string
 	}{
 		{"schema validation", "frontend@sha256:", "frontend:bad-", "values don't meet"},
-		{"template validation", "service: backend", "service: missing", "references unknown service"},
+		{"template validation", "service: backend", "service: missing", "ссылается на неизвестный сервис"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			invalid := bytes.Replace(values, []byte(test.old), []byte(test.replacement), 1)

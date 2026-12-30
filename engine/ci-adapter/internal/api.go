@@ -15,8 +15,6 @@ import (
 
 const buildsPath = "/internal/v1/ci/builds"
 
-var ()
-
 type serviceConfig struct {
 	Dockerfile string `json:"dockerfile"`
 	Context    string `json:"context"`
@@ -98,11 +96,11 @@ func (c *engineClient) patch(ctx context.Context, b *build, patch buildPatch) er
 		!containsEntries(state.ImageDigests, patch.ImageDigests) ||
 		!containsEntries(state.Cleanup, patch.Cleanup) ||
 		(patch.FailedService != "" && state.FailedService != patch.FailedService) {
-		return errors.New("Engine API did not confirm the build update")
+		return errors.New("Engine API не подтвердил обновление сборки")
 	}
 	for service, log := range patch.Diagnostics {
 		if !reflect.DeepEqual(state.Diagnostics[service], log) {
-			return errors.New("Engine API did not confirm diagnostic storage")
+			return errors.New("Engine API не подтвердил сохранение диагностики")
 		}
 	}
 	b.buildState = state
@@ -133,7 +131,7 @@ func (c *engineClient) request(ctx context.Context, method, path string, payload
 		}
 		return true, nil
 	default:
-		return false, fmt.Errorf("Engine API %s returned HTTP %d", method, resp.StatusCode)
+		return false, fmt.Errorf("Engine API в ответ на %s вернул %w", method, apiclient.StatusError(resp.StatusCode))
 	}
 }
 
@@ -148,33 +146,33 @@ func (b *build) validate() error {
 	if !validate.UUID(b.ID) || !validate.UUID(b.ProjectID) ||
 		!validate.SHA(b.SHA) || b.Status != "running" ||
 		b.PipelineRuns == nil || b.ImageDigests == nil || b.Cleanup == nil {
-		return errors.New("invalid running build from Engine API")
+		return errors.New("Engine API вернул некорректные данные о выполняемой сборке")
 	}
 	if !validate.RepositoryURL(b.RepoURL) || len(b.Config.Services) == 0 {
-		return errors.New("invalid repository or service snapshot")
+		return errors.New("неверный адрес репозитория или снимок конфигурации сервисов")
 	}
 	for service, config := range b.Config.Services {
 		if (service != "frontend" && service != "backend") || config.Dockerfile == "" || config.Context == "" {
-			return errors.New("invalid service in build snapshot")
+			return errors.New("в снимке конфигурации сборки указан некорректный сервис")
 		}
 	}
 	for service, name := range b.PipelineRuns {
 		if _, ok := b.Config.Services[service]; !ok || name != runName(b.ID, service) {
-			return fmt.Errorf("build %s has a PipelineRun outside the adapter naming contract", b.ID)
+			return fmt.Errorf("имя PipelineRun для сборки %s не соответствует правилам адаптера", b.ID)
 		}
 	}
 	for service := range b.Cleanup {
 		if b.PipelineRuns[service] == "" {
-			return errors.New("cleanup state refers to an unregistered PipelineRun")
+			return errors.New("в данных об очистке указан незарегистрированный PipelineRun")
 		}
 	}
 	for service, ref := range b.ImageDigests {
 		if b.PipelineRuns[service] == "" || !validImageReference(ref, b.repository(service)) {
-			return errors.New("invalid stored image reference")
+			return errors.New("сохранена некорректная ссылка на образ")
 		}
 	}
 	if b.FailedService != "" && (b.PipelineRuns[b.FailedService] == "" || b.ImageDigests[b.FailedService] != "") {
-		return errors.New("invalid stored failed_service")
+		return errors.New("сохранено некорректное значение failed_service")
 	}
 	return nil
 }

@@ -11,8 +11,8 @@ import (
 
 var (
 	deletionSteps       = [...]string{"gitops", "argocd", "namespace", "ghcr"}
-	errDeletionConflict = errors.New("project deletion is not ready or cleanup step is out of order")
-	errPurgeConflict    = errors.New("project cleanup, builds, or deliveries are incomplete")
+	errDeletionConflict = errors.New("проект ещё не готов к удалению или нарушен порядок шагов очистки")
+	errPurgeConflict    = errors.New("очистка проекта, сборки или доставки ещё не завершены")
 )
 
 type projectDeletion struct {
@@ -91,7 +91,7 @@ func (a api) patchDeletion(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	step := slices.Index(deletionSteps[:], input.Step) + 1
 	if step == 0 {
-		writeError(w, http.StatusBadRequest, "step must be gitops, argocd, namespace, or ghcr")
+		writeError(w, http.StatusBadRequest, "допустимые значения step — gitops, argocd, namespace и ghcr")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)

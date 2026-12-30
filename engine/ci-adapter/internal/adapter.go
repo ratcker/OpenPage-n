@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ratcker/OpenPage-n/engine/internal/buildlog"
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,13 +28,19 @@ type adapter struct {
 
 func (a adapter) run(ctx context.Context, interval time.Duration) {
 	wait.UntilWithContext(ctx, func(ctx context.Context) {
-		if err := a.reconcile(ctx); err != nil && ctx.Err() == nil {
-			a.logger.Warn("Не удалось обновить сборку, повторим при следующем опросе", "error", err)
-		}
+		_ = a.reconcile(ctx)
 	}, interval)
 }
 
-func (a adapter) reconcile(ctx context.Context) error {
+func (a adapter) reconcile(ctx context.Context) (err error) {
+	ctx = logging.WithRequest(ctx, "")
+	a.logger = a.logger.With("request_id", logging.RequestID(ctx))
+	// К моменту ошибки уже известны сборка и попытка, даже если API не подтвердил PATCH.
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			a.logger.Warn("Не удалось обновить сборку, повторим при следующем опросе", "event", "build.retry", "error", err)
+		}
+	}()
 	b, err := a.engine.nextBuild(ctx)
 	if err != nil || b == nil {
 		return err
@@ -45,7 +52,7 @@ func (a adapter) reconcile(ctx context.Context) error {
 		}
 		if b.Cleanup[service] {
 			if b.FailedService == "" && b.ImageDigests[service] == "" {
-				return fmt.Errorf("build %s has cleanup without a saved outcome for %s", b.ID, service)
+				return fmt.Errorf("в сборке %s отмечена очистка сервиса %s без сохранённого результата", b.ID, service)
 			}
 			continue
 		}
@@ -54,7 +61,7 @@ func (a adapter) reconcile(ctx context.Context) error {
 		}
 		done, err := a.reconcileService(ctx, b, service)
 		if err != nil {
-			return fmt.Errorf("build %s service %s: %w", b.ID, service, err)
+			return fmt.Errorf("сборка %s, сервис %s: %w", b.ID, service, err)
 		}
 		if !done {
 			return nil
@@ -68,10 +75,10 @@ func (a adapter) reconcile(ctx context.Context) error {
 		return err
 	}
 	if status == "failed" {
-		a.logger.Warn("Сборка завершилась с ошибкой", "status", status,
+		a.logger.Warn("Сборка завершилась с ошибкой", "event", "build.failed", "status", status,
 			"service", b.FailedService, "kind", b.Diagnostics[b.FailedService].Kind())
 	} else {
-		a.logger.Info("Сборка завершена", "status", status, "sha", b.SHA)
+		a.logger.Info("Сборка завершена", "event", "build.succeeded", "status", status, "sha", b.SHA)
 	}
 	return nil
 }
@@ -96,7 +103,7 @@ func (a adapter) reconcileService(ctx context.Context, b *build, service string)
 			return false, err
 		}
 		if run.GetDeletionTimestamp() != nil {
-			return false, errors.New("build run is being deleted before its outcome was saved")
+			return false, errors.New("ресурсы сборки удаляются до сохранения результата")
 		}
 		patch, done, err := a.buildResult(run, b, service)
 		if err != nil || !done {
@@ -110,8 +117,8 @@ func (a adapter) reconcileService(ctx context.Context, b *build, service string)
 		if err := a.engine.patch(ctx, b, patch); err != nil {
 			return false, err
 		}
-		if ref := patch.ImageDigests[service]; ref != "" {
-			a.logger.Info("Engine сохранил ссылку на образ", "image", ref)
+		if patch.ImageDigests[service] != "" {
+			a.logger.Info("Engine сохранил ссылку на образ", "event", "build.image_saved")
 		}
 	}
 
@@ -137,7 +144,7 @@ func (a adapter) buildResult(run *unstructured.Unstructured, b *build, service s
 	case "True":
 		ref, err := imageResult(run, b.repository(service))
 		if err != nil {
-			a.logger.Warn("Некорректный результат сборки образа", "error", err)
+			a.logger.Warn("Некорректный результат сборки образа", "event", "build.invalid_result", "error", err)
 			patch.FailedService = service
 		} else {
 			patch.ImageDigests = map[string]string{service: ref}
@@ -157,9 +164,9 @@ func kubeError(operation string, err error) error {
 	}
 	var status apierrors.APIStatus
 	if errors.As(err, &status) {
-		return fmt.Errorf("%s: Kubernetes HTTP %d", operation, status.Status().Code)
+		return fmt.Errorf("%s: Kubernetes вернул HTTP %d", operation, status.Status().Code)
 	}
-	return fmt.Errorf("%s: Kubernetes API request failed", operation)
+	return fmt.Errorf("%s: не удалось выполнить запрос к API Kubernetes", operation)
 }
 
 func (a adapter) getOrCreateRun(ctx context.Context, expected *unstructured.Unstructured) (*unstructured.Unstructured, error) {
@@ -173,13 +180,13 @@ func (a adapter) getOrCreateRun(ctx context.Context, expected *unstructured.Unst
 		}
 		run, err = a.runs.Create(ctx, expected, metav1.CreateOptions{})
 		if err == nil {
-			a.logger.Info("Сборка сервиса запущена", "resource", expected.GetKind())
+			a.logger.Info("Сборка сервиса запущена", "event", "build.service_started", "resource", expected.GetKind())
 		} else if apierrors.IsAlreadyExists(err) {
 			run, err = a.runs.Get(ctx, name, metav1.GetOptions{})
 		}
 	}
 	if err != nil {
-		return nil, kubeError("get or create build run", err)
+		return nil, kubeError("получение или создание задания сборки", err)
 	}
 	return run, verifyRun(run, expected)
 }
@@ -202,11 +209,11 @@ func (a adapter) cleanRun(ctx context.Context, expected *unstructured.Unstructur
 			Preconditions:     &metav1.Preconditions{UID: &uid},
 		})
 		if err != nil && !apierrors.IsNotFound(err) {
-			return false, kubeError("delete build run", err)
+			return false, kubeError("удаление задания сборки", err)
 		}
 		return false, nil
 	case !apierrors.IsNotFound(err):
-		return false, kubeError("check deleted build run", err)
+		return false, kubeError("проверка удаления задания сборки", err)
 	}
 
 	// Локальная сборка использует emptyDir, который удаляется вместе с Pod.
@@ -219,7 +226,7 @@ func (a adapter) cleanRun(ctx context.Context, expected *unstructured.Unstructur
 	for {
 		list, err := a.pvcs.List(ctx, options)
 		if err != nil {
-			return false, kubeError("list workspace PVCs", err)
+			return false, kubeError("получение списка PVC рабочей области", err)
 		}
 		for _, pvc := range list.Items {
 			if ownedByRun(&pvc, name) {

@@ -59,10 +59,10 @@ func TestCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := generate(relative)
-	if !strings.Contains(report, "Generated 6 manifests:") || !strings.Contains(report, "Output: "+outputDir) {
+	if !strings.Contains(report, "Создано манифестов: 6") || !strings.Contains(report, "Каталог манифестов: "+outputDir) {
 		t.Fatalf("unexpected CLI output:\n%s", report)
 	}
-	if !strings.Contains(report, "component=manifest-generator") || !strings.Contains(report, "project_id="+spec.Project.ID) {
+	if !strings.Contains(report, "\"component\":\"manifest-generator\"") || !strings.Contains(report, "\"project_id\":\""+spec.Project.ID) {
 		t.Error("missing component or project ID in log")
 	}
 	namespace := "openpage-" + spec.Project.ID
@@ -122,10 +122,10 @@ func TestCLI(t *testing.T) {
 		name, want string
 		input      []byte
 	}{
-		{"unknown field", "field typo not found", append(bytes.Clone(valid), []byte("typo: true\n")...)},
-		{"missing required data", "project.configRevision is required", bytes.Replace(valid, []byte("configRevision: revision-1"), []byte("configRevision: ''"), 1)},
-		{"invalid image", "values don't meet", bytes.Replace(valid, []byte("@sha256:"), []byte(":invalid-"), 1)},
-		{"invalid value type", "wrong type", bytes.Replace(valid, []byte("replicas: 3"), []byte("replicas: private-value"), 1)},
+		{"unknown field", "неизвестное поле", append(bytes.Clone(valid), []byte("private-value: true\n")...)},
+		{"missing required data", "укажите project.configRevision", bytes.Replace(valid, []byte("configRevision: revision-1"), []byte("configRevision: ''"), 1)},
+		{"invalid image", "значения не соответствуют схеме чарта Helm", bytes.Replace(valid, []byte("@sha256:"), []byte(":invalid-"), 1)},
+		{"invalid value type", "неверного типа", bytes.Replace(valid, []byte("replicas: 3"), []byte("replicas: private-value"), 1)},
 		{"missing release", "release.yaml", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestCLI(t *testing.T) {
 			_, err := command(project).Output()
 			exit, ok := err.(*exec.ExitError)
 			if !ok || exit.ExitCode() != 1 || !bytes.Contains(exit.Stderr, []byte(test.want)) {
-				t.Fatalf("want error containing %q, got %v", test.want, err)
+				t.Fatalf("ожидалось сообщение с текстом %q, получено %v", test.want, err)
 			}
 			if bytes.Contains(exit.Stderr, []byte("private-value")) {
 				t.Error("release value leaked into log")
@@ -159,8 +159,8 @@ func TestCLI(t *testing.T) {
 		}
 		_, err := command(dir).Output()
 		exit, ok := err.(*exec.ExitError)
-		if !ok || exit.ExitCode() != 1 || !bytes.Contains(exit.Stderr, []byte("symlink")) {
-			t.Fatalf("want symlink error, got %v", err)
+		if !ok || exit.ExitCode() != 1 || !bytes.Contains(exit.Stderr, []byte("символические ссылки")) {
+			t.Fatalf("ожидалась ошибка о символической ссылке, получено %v", err)
 		}
 		if target, err := os.Readlink(link); err != nil || target != outside {
 			t.Fatalf("output symlink changed: %q, %v", target, err)
@@ -182,7 +182,7 @@ func TestCLI(t *testing.T) {
 		report := generate(dir)
 		out := filepath.Join(dir, "manifests")
 		files := readManifestFiles(t, out)
-		if len(files) != 10 || !strings.Contains(report, "Generated 10 manifests:") {
+		if len(files) != 10 || !strings.Contains(report, "Создано манифестов: 10") {
 			t.Fatalf("want 10 stateful manifests, got %d\n%s", len(files), report)
 		}
 		generate(dir)

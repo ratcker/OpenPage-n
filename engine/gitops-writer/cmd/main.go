@@ -22,7 +22,7 @@ func main() {
 	flag.StringVar(&config.LocalPath, "repo-dir", "", "путь к отдельной рабочей копии GitOps")
 	flag.StringVar(&config.SSHKeyPath, "ssh-key", "", "путь к приватному SSH-ключу")
 	flag.StringVar(&config.AuthorName, "author-name", "", "имя автора коммитов")
-	flag.StringVar(&config.AuthorEmail, "author-email", "", "email автора коммитов")
+	flag.StringVar(&config.AuthorEmail, "author-email", "", "адрес электронной почты автора коммитов")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Запуск из engine/: go run ./gitops-writer/cmd [флаги]")
 		flag.PrintDefaults()
@@ -34,7 +34,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err := run(*dir, config); err != nil {
-		slog.Error("Не удалось синхронизировать проект с GitOps", "error", err)
+		slog.Error("Не удалось синхронизировать проект с GitOps", "event", "gitops.failed", "error", logging.Cause(err))
 		os.Exit(1)
 	}
 }

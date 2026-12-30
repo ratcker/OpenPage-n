@@ -1,5 +1,5 @@
 BEGIN;
--- Refuse rollback if restoring uniqueness would require losing build history.
+-- Не допускаем откат, если восстановление уникальности приведёт к потере истории сборок.
 ALTER TABLE builds ADD UNIQUE (source_event_id);
 DROP INDEX builds_log_expiry;
 DROP INDEX builds_history;

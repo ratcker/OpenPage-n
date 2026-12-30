@@ -52,7 +52,7 @@ func TestDeleteProjectVerifiesRejectedPushAndCanRetry(t *testing.T) {
 	hook := "hooks/pre-receive"
 	writeFile(t, config.RepoURL, hook, "#!/bin/sh\necho secret-marker >&2\nexit 1\n", 0700)
 	err := writer.DeleteProject(ctx, projectID)
-	if err == nil || !strings.Contains(err.Error(), "remote project removal was not confirmed") ||
+	if err == nil || !strings.Contains(err.Error(), "удаление проекта из удалённого репозитория не подтверждено") ||
 		strings.Contains(err.Error(), "secret-marker") {
 		t.Fatalf("unexpected push result: %v", err)
 	}

@@ -131,13 +131,13 @@ class TestRender(unittest.TestCase):
     def test_invalid_route_links(self):
         route = self.values["routes"][1]
         route["service"] = "missing"
-        self.assertIn("references unknown service", self.helm(self.values).stderr)
+        self.assertIn("ссылается на неизвестный сервис", self.helm(self.values).stderr)
         route["service"] = "backend"
         del self.values["services"]["backend"]["port"]
-        self.assertIn("requires a port", self.helm(self.values).stderr)
+        self.assertIn("укажите порт сервиса", self.helm(self.values).stderr)
         self.values["services"]["backend"]["port"] = 8000
         self.values["routes"].append({"path": "/api/", "service": "backend"})
-        self.assertIn("duplicate route path prefix", self.helm(self.values).stderr)
+        self.assertIn("повторяется префикс пути маршрута", self.helm(self.values).stderr)
 
     def test_stateful_release(self):
         values = yaml.safe_load((CHART / "tests/values-stateful.yaml").read_text())
@@ -205,11 +205,11 @@ class TestRender(unittest.TestCase):
 
         invalid = deepcopy(values)
         invalid["postgresql"]["passwordSecretKeyRef"]["key"] = "missing"
-        self.assertIn('requires key "missing"', self.helm(invalid).stderr)
+        self.assertIn('требуется ключ "missing"', self.helm(invalid).stderr)
 
         invalid = deepcopy(values)
         invalid["services"]["backend"]["env"]["DB_PASSWORD"] = "plaintext"
-        self.assertIn("in both env and secretEnv", self.helm(invalid).stderr)
+        self.assertIn("одновременно в env и secretEnv", self.helm(invalid).stderr)
 
     def test_invalid_values(self):
         for key, invalid in [

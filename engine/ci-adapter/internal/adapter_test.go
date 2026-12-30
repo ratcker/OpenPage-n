@@ -266,6 +266,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 	}
 	out := logs.String()
 	if strings.Count(out, "status="+wantStatus) != 1 || !strings.Contains(out, "build_id="+b.ID) ||
+		!strings.Contains(out, "request_id=") || !strings.Contains(out, "attempt=1") ||
 		!strings.Contains(out, "project_id="+b.ProjectID) || strings.Contains(out, b.RepoURL) {
 		t.Error("expected one terminal log entry with build and project IDs and no repository URL")
 	}

@@ -28,7 +28,7 @@ func saveManifests(dir string, manifests []manifestgenerator.Manifest) error {
 			return err
 		}
 		if names[name] {
-			return fmt.Errorf("duplicate manifest filename %q", name)
+			return fmt.Errorf("имя файла манифеста %q повторяется", name)
 		}
 		names[name] = true
 		if err := os.WriteFile(filepath.Join(next, name), []byte(manifest.Content), 0644); err != nil {
@@ -43,7 +43,7 @@ func saveManifests(dir string, manifests []manifestgenerator.Manifest) error {
 	switch {
 	case err == nil:
 		if !info.IsDir() {
-			return fmt.Errorf("%s must be a directory, not a symlink or file", output)
+			return errors.New("manifests должен быть каталогом, файлы и символические ссылки недопустимы")
 		}
 		if err := os.Rename(output, backup); err != nil {
 			return err
@@ -54,13 +54,13 @@ func saveManifests(dir string, manifests []manifestgenerator.Manifest) error {
 	if err := os.Rename(next, output); err != nil {
 		if info != nil {
 			if restoreErr := os.Rename(backup, output); restoreErr != nil {
-				return fmt.Errorf("replace manifests: %w (could not restore %s: %w)", err, backup, restoreErr)
+				return fmt.Errorf("не удалось заменить манифесты: %w (ошибка восстановления %s: %w)", err, backup, restoreErr)
 			}
 		}
 		return err
 	}
 	if err := os.RemoveAll(backup); err != nil {
-		return fmt.Errorf("installed new manifests but could not remove previous files: %w", err)
+		return fmt.Errorf("новые манифесты установлены, но не удалось удалить предыдущие файлы: %w", err)
 	}
 	return nil
 }

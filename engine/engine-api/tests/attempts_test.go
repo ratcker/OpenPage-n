@@ -204,3 +204,21 @@ func TestOnlySuccessfulRetryReachesScheduler(t *testing.T) {
 	}
 	expectStatus(t, patchDelivery(h, d.ID, attemptPatch("publishing", 1, firstAttemptID)), 409)
 }
+
+func TestBuildRejectsUnrecoverableCheckpoints(t *testing.T) {
+	_, h := observedProject(t)
+	b := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	path := buildsPath + "/" + b.ID
+	patch := func(body string, status int) {
+		t.Helper()
+		expectStatus(t, request(h, "PATCH", path, ciTestToken, body), status)
+	}
+	patch(fmt.Sprintf(`{"image_digests":{"frontend":%q}}`, frontImage), 409)
+	patch(`{"pipeline_runs":{"frontend":"front-run"}}`, 200)
+	patch(`{"pipeline_run_cleanup":{"frontend":true}}`, 409)
+	running := readClaim(t, request(h, "GET", buildsPath+"/running", ciTestToken, ""))
+	if running.ID != b.ID || running.PipelineRunCleanup["frontend"] || len(running.ImageDigests) != 0 {
+		t.Fatal("invalid checkpoint persisted")
+	}
+	expectStatus(t, succeedBuild(h, b.ID), 200)
+}

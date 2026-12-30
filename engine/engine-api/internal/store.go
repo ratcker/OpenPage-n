@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	errConflict = errors.New("project configuration or observed state conflicts")
-	errNotFound = errors.New("project not found")
+	errConflict = errors.New("конфликт конфигурации проекта или состояния отслеживаемой ветки")
+	errNotFound = errors.New("проект не найден")
 )
 
 type project struct {
@@ -19,6 +19,7 @@ type project struct {
 	ObservedSHA      *string `json:"observed_sha"`
 	ObservedRevision int64   `json:"observed_revision"`
 	Enabled          bool    `json:"-"`
+	buildID          string
 	lifecycle        string
 }
 
@@ -267,10 +268,11 @@ func recordObservation(ctx context.Context, db *sql.DB, id string, input observa
 		  AND d.status = 'pending'`, id, p.ObservedRevision); err != nil {
 		return p, err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO builds (id, source_event_id, project_id, status, config_snapshot, config_revision)
 		SELECT gen_random_uuid(), $2, id, 'pending', config, config_revision
-		FROM projects WHERE id = $1 AND config IS NOT NULL`, id, eventID); err != nil {
+		FROM projects WHERE id = $1 AND config IS NOT NULL RETURNING id`, id, eventID).Scan(&p.buildID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, err
 	}
 	p.ObservedSHA = &input.SHA

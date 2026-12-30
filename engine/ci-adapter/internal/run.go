@@ -33,12 +33,12 @@ func Run(kubeconfig string, interval, apiTimeout, kubeTimeout time.Duration) err
 	rules.ExplicitPath = kubeconfig
 	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
-		return errors.New("could not load Kubernetes configuration")
+		return errors.New("не удалось загрузить конфигурацию Kubernetes")
 	}
 	config.Timeout = kubeTimeout
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
-		return errors.New("could not initialize Kubernetes client")
+		return errors.New("не удалось создать клиент Kubernetes")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -46,7 +46,7 @@ func Run(kubeconfig string, interval, apiTimeout, kubeTimeout time.Duration) err
 	logger := slog.Default()
 	logs, err := newDiagnostics(config, client)
 	if err != nil {
-		return errors.New("could not initialize CI log reader")
+		return errors.New("не удалось настроить чтение журналов CI")
 	}
 	a := adapter{engine: engine, logger: logger, diagnostics: logs}
 	if engine.localRegistry == "" {
@@ -54,10 +54,10 @@ func Run(kubeconfig string, interval, apiTimeout, kubeTimeout time.Duration) err
 		a.pvcs = client.Resource(volumeClaims).Namespace(namespace)
 	} else {
 		a.runs = client.Resource(buildPods).Namespace(namespace)
-		logger.Info("Локальная сборка в Pod включена", "registry", engine.localRegistry)
+		logger.Info("Локальная сборка в Pod включена", "event", "build.local_enabled")
 	}
-	logger.Info("Запуск адаптера CI", "namespace", namespace, "interval", interval)
+	logger.Info("Запуск адаптера CI", "event", "process.starting", "namespace", namespace, "interval", interval)
 	a.run(ctx, interval)
-	logger.Info("Адаптер CI остановлен")
+	logger.Info("Адаптер CI остановлен", "event", "process.stopped")
 	return nil
 }

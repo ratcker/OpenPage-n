@@ -1,6 +1,6 @@
 {{- $name := printf "openpage-%s" (.Values.project.id | lower) }}
 {{- if ne .Release.Namespace $name }}
-  {{- fail (printf "release namespace must be %q" $name) }}
+  {{- fail (printf "для выпуска требуется пространство имён %q" $name) }}
 {{- end }}
 apiVersion: v1
 kind: Namespace

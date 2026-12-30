@@ -7,16 +7,17 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 // Run перед каждым обходом получает актуальное состояние проектов из Engine API.
 func Run(ctx context.Context, api *Client, interval, gitTimeout time.Duration, once bool, logger *slog.Logger) error {
 	if interval <= 0 {
-		return errors.New("interval must be greater than zero")
+		return errors.New("интервал должен быть больше нуля")
 	}
 	if gitTimeout <= 0 {
-		return errors.New("Git timeout must be greater than zero")
+		return errors.New("тайм-аут Git должен быть больше нуля")
 	}
 	for ctx.Err() == nil {
 		err := poll(ctx, api, gitTimeout, logger)
@@ -39,11 +40,13 @@ func Run(ctx context.Context, api *Client, interval, gitTimeout time.Duration, o
 }
 
 func poll(ctx context.Context, api *Client, gitTimeout time.Duration, logger *slog.Logger) error {
+	ctx = logging.WithRequest(ctx, "")
+	logger = logger.With("request_id", logging.RequestID(ctx))
 	start := time.Now()
 	projects, err := api.projects(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			logger.Error("Не удалось получить список проектов", "error", err)
+			logger.Error("Не удалось получить список проектов", "event", "source.list_failed", "error", err)
 		}
 		return err
 	}
@@ -60,43 +63,43 @@ func poll(ctx context.Context, api *Client, gitTimeout time.Duration, logger *sl
 		}
 		if err := checkProject(ctx, api, p, gitTimeout, projectLog); err != nil && ctx.Err() == nil {
 			failed++
-			projectLog.Error("Не удалось проверить проект", "error", err)
+			projectLog.Error("Не удалось проверить проект", "event", "source.check_failed", "error", err)
 			if firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
-	logger.Debug("Обход завершён", "projects", len(projects), "failed", failed, "duration", time.Since(start))
+	logger.Debug("Обход завершён", "event", "source.poll_finished", "projects", len(projects), "failed", failed, "duration", time.Since(start))
 	return firstErr
 }
 
 func checkProject(ctx context.Context, api *Client, p project, gitTimeout time.Duration, logger *slog.Logger) error {
 	if p.ID == "" || p.ObservedRevision == nil || *p.ObservedRevision < 0 {
-		return errors.New("invalid project state from Engine API")
+		return errors.New("Engine API вернул некорректное состояние проекта")
 	}
 	if p.ObservedSHA != nil && !validate.SHA(*p.ObservedSHA) {
-		return errors.New("invalid observed SHA from Engine API")
+		return errors.New("Engine API вернул некорректный SHA отслеживаемой ревизии")
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 	sha, err := RemoteSHA(checkCtx, p.RepoURL)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("check Git HEAD: %w", err)
+		return fmt.Errorf("не удалось проверить HEAD в Git: %w", err)
 	}
 	if p.ObservedSHA != nil && sha == *p.ObservedSHA {
 		return nil
 	}
 	// При конфликте ревизий дождёмся нового обхода. Событие фиксируем только после ответа API.
 	if err := api.observe(ctx, p, sha); err != nil {
-		return fmt.Errorf("send observation: %w", err)
+		return fmt.Errorf("не удалось передать данные о ревизии: %w", err)
 	}
 
 	logger = logger.With("sha", sha, "previous_revision", *p.ObservedRevision)
 	if p.ObservedSHA == nil {
-		logger.Info("Зафиксирована первая ревизия", "event", "initial")
+		logger.Info("Зафиксирована первая ревизия", "event", "source.initial")
 	} else {
-		logger.Info("Ветка обновлена", "event", "changed", "previous_sha", *p.ObservedSHA,
+		logger.Info("Ветка обновлена", "event", "source.changed", "previous_sha", *p.ObservedSHA,
 			"detected_at", time.Now().Format(time.RFC3339))
 	}
 	return nil

@@ -5,13 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 
 	"github.com/ratcker/OpenPage-n/engine/engine-api/internal"
 	"github.com/ratcker/OpenPage-n/engine/internal/logging"
@@ -19,7 +21,7 @@ import (
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "-healthcheck" {
-		if !healthy() {
+		if !healthy(httpAddress()) {
 			os.Exit(1)
 		}
 		return
@@ -29,10 +31,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
-		slog.Error("Ошибка Engine API", "error", err)
+		slog.Error("Ошибка Engine API", "event", "process.failed", "error", err)
 		os.Exit(1)
 	}
-	slog.Info("Engine API остановлен")
+	slog.Info("Engine API остановлен", "event", "process.stopped")
 }
 
 func run(ctx context.Context) error {
@@ -42,25 +44,24 @@ func run(ctx context.Context) error {
 	ciToken := os.Getenv("ENGINE_CI_TOKEN")
 	schedulerToken := os.Getenv("ENGINE_SCHEDULER_TOKEN")
 	if dsn == "" || !validDistinctTokens(platformToken, watcherToken, ciToken, schedulerToken) {
-		return errors.New("set ENGINE_DATABASE_URL and distinct ENGINE_PLATFORM_TOKEN, ENGINE_WATCHER_TOKEN, ENGINE_CI_TOKEN and ENGINE_SCHEDULER_TOKEN")
+		return errors.New("задайте ENGINE_DATABASE_URL и разные токены ENGINE_PLATFORM_TOKEN, ENGINE_WATCHER_TOKEN, ENGINE_CI_TOKEN и ENGINE_SCHEDULER_TOKEN")
 	}
-	addr := os.Getenv("ENGINE_HTTP_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:4444"
-	}
+	addr := httpAddress()
 
-	db, err := sql.Open("postgres", dsn)
+	// Ограничиваем в том числе рукопожатие PostgreSQL. Параметр из DSN имеет приоритет.
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		var err error
+		dsn, err = pq.ParseURL(dsn)
+		if err != nil {
+			return errors.New("некорректная конфигурация PostgreSQL")
+		}
+	}
+	db, err := sql.Open("postgres", "connect_timeout=2 "+dsn)
 	if err != nil {
-		return errors.New("invalid PostgreSQL configuration")
+		return errors.New("некорректная конфигурация PostgreSQL")
 	}
 	defer db.Close()
-	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = db.PingContext(pingCtx)
-	cancel()
-	if err != nil {
-		return errors.New("could not connect to PostgreSQL")
-	}
-
+	// Пока PostgreSQL недоступен, процесс остаётся живым, но /readyz возвращает 503.
 	docsSetting := os.Getenv("ENGINE_DOCS_ENABLED")
 	docsEnabled := docsSetting == "" || docsSetting == "true"
 	server := &http.Server{
@@ -71,10 +72,14 @@ func run(ctx context.Context) error {
 		WriteTimeout:      20 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return errors.New("не удалось открыть адрес из ENGINE_HTTP_ADDR для приёма соединений")
+	}
 	done := make(chan error, 1)
-	slog.Info("Запуск Engine API", "addr", addr)
+	slog.Info("Запуск Engine API", "event", "process.starting", "addr", listener.Addr().String())
 	go func() {
-		done <- server.ListenAndServe()
+		done <- server.Serve(listener)
 	}()
 
 	select {
@@ -95,19 +100,32 @@ func run(ctx context.Context) error {
 	return nil
 }
 
-func healthy() bool {
-	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:4444/internal/v1/watcher/projects", nil)
+func httpAddress() string {
+	if addr := os.Getenv("ENGINE_HTTP_ADDR"); addr != "" {
+		return addr
+	}
+	return "127.0.0.1:4444"
+}
+
+func healthy(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return false
 	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("ENGINE_WATCHER_TOKEN"))
+	// Адрес прослушивания всех интерфейсов заменяем локальным адресом того же семейства.
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
 	client := http.Client{
-		Timeout: 6 * time.Second,
+		Timeout: 4 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Do(req)
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/readyz")
 	if err != nil {
 		return false
 	}

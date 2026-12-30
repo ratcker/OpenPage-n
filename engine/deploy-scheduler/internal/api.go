@@ -45,12 +45,12 @@ func (c *apiClient) deletions(ctx context.Context) ([]projectDeletion, error) {
 		return nil, err
 	}
 	if items == nil {
-		return nil, errors.New("Engine API did not return a deletion array")
+		return nil, errors.New("Engine API не вернул массив заявок на удаление")
 	}
 	seen := make(map[string]bool, len(items))
 	for _, d := range items {
 		if !d.valid() || d.Status != "deleting" || seen[d.ID] {
-			return nil, errors.New("Engine API returned an invalid deletion")
+			return nil, errors.New("Engine API вернул некорректную заявку на удаление")
 		}
 		seen[d.ID] = true
 	}
@@ -64,12 +64,13 @@ func (c *apiClient) confirmCleanup(ctx context.Context, d projectDeletion, step 
 		return result, err
 	}
 	if result.ID != d.ID || !result.valid() || !slices.Contains(result.CompletedSteps, step) {
-		return result, errors.New("Engine API did not confirm the cleanup step")
+		return result, errors.New("Engine API не подтвердил выполнение шага очистки")
 	}
 	return result, nil
 }
 
 type delivery struct {
+	BuildID        string            `json:"build_id"`
 	ID             string            `json:"id"`
 	ProjectID      string            `json:"project_id"`
 	SHA            string            `json:"sha"`
@@ -115,26 +116,26 @@ func (c *apiClient) deliveries(ctx context.Context) ([]delivery, error) {
 		return nil, err
 	}
 	if result == nil {
-		return nil, errors.New("Engine API did not return a delivery array")
+		return nil, errors.New("Engine API не вернул массив доставок")
 	}
 	publishing := false
 	seen := make(map[string]bool, len(result))
 	for _, d := range result {
-		if !validate.UUID(d.ID) || !validate.UUID(d.ProjectID) || d.Attempts < 0 ||
+		if !validate.UUID(d.ID) || !validate.UUID(d.ProjectID) || (d.BuildID != "" && !validate.UUID(d.BuildID)) || d.Attempts < 0 ||
 			(d.Attempts > 0 && !validate.UUID(d.AttemptID)) ||
 			(d.Attempts == 0 && d.AttemptID != "") || seen[d.ID] {
-			return nil, errors.New("Engine API returned an invalid delivery")
+			return nil, errors.New("Engine API вернул некорректные данные доставки")
 		}
 		seen[d.ID] = true
 		switch d.Status {
 		case "pending":
 		case "publishing":
 			if publishing || d.Attempts == 0 {
-				return nil, errors.New("invalid publishing delivery state")
+				return nil, errors.New("некорректные данные доставки в статусе publishing")
 			}
 			publishing = true
 		default:
-			return nil, errors.New("Engine API returned an unexpected delivery status")
+			return nil, errors.New("Engine API вернул неожиданный статус доставки")
 		}
 	}
 	return result, nil
@@ -145,16 +146,16 @@ func (c *apiClient) patch(ctx context.Context, d delivery, input deliveryPatch) 
 	if err := c.request(ctx, http.MethodPatch, deliveriesPath+"/"+d.ID, input, &result, false); err != nil {
 		return delivery{}, err
 	}
-	if result.ID != d.ID || result.ProjectID != d.ProjectID || result.SHA != d.SHA ||
+	if result.ID != d.ID || result.BuildID != d.BuildID || result.ProjectID != d.ProjectID || result.SHA != d.SHA ||
 		result.ConfigRevision != d.ConfigRevision {
-		return delivery{}, errors.New("Engine API did not confirm delivery identity")
+		return delivery{}, errors.New("Engine API не подтвердил идентификатор доставки")
 	}
 	if input.Status == "publishing" && d.Status == "pending" && result.Status == "superseded" &&
 		result.Attempts == d.Attempts && result.AttemptID == d.AttemptID {
 		return result, nil
 	}
 	if result.Attempts != input.Attempt || result.AttemptID != input.AttemptID {
-		return delivery{}, errors.New("Engine API did not confirm attempt identity")
+		return delivery{}, errors.New("Engine API не подтвердил идентификатор попытки")
 	}
 	switch input.Status {
 	case "publishing":
@@ -171,7 +172,7 @@ func (c *apiClient) patch(ctx context.Context, d delivery, input deliveryPatch) 
 			return result, nil
 		}
 	}
-	return delivery{}, errors.New("Engine API did not confirm delivery status")
+	return delivery{}, errors.New("Engine API не подтвердил статус доставки")
 }
 
 func (c *apiClient) authorize(ctx context.Context, d delivery) (authorization, error) {
@@ -183,7 +184,7 @@ func (c *apiClient) authorize(ctx context.Context, d delivery) (authorization, e
 	}{d.ProjectID, d.SHA, d.ConfigRevision}
 	err := c.request(ctx, http.MethodPost, authorizePath, request, &result, true)
 	if err == nil && result.Allowed == nil {
-		err = errors.New("Django response must contain allowed")
+		err = errors.New("в ответе Django отсутствует поле allowed")
 	}
 	return result, err
 }
@@ -195,7 +196,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, payload, d
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("API returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("API вернул %w", apiclient.StatusError(resp.StatusCode))
 	}
 	maxSize := int64(32 << 20)
 	if strict {

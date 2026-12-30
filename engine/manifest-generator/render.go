@@ -14,40 +14,42 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/command"
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
 // Render рендерит локальный chart по подготовленным values в формате YAML или JSON.
 func Render(ctx context.Context, chartDir, release, namespace string, values []byte) ([]Manifest, error) {
 	if chartDir == "" || namespace == "" {
-		return nil, errors.New("chart directory and namespace are required")
+		return nil, errors.New("укажите каталог чарта и пространство имён")
 	}
 	dir, err := filepath.Abs(chartDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve chart path: %w", err)
+		return nil, fmt.Errorf("не удалось определить путь к чарту: %w", err)
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
-		return nil, fmt.Errorf("load chart: %w", err)
+		return nil, fmt.Errorf("не удалось загрузить чарт: %w", err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("load chart: %q is not a directory", dir)
+		return nil, fmt.Errorf("путь к чарту %q не указывает на каталог", dir)
 	}
 
-	cmd := exec.CommandContext(ctx, "helm", "template", "--dry-run=client",
+	cmd := command.New(ctx, "helm", "template", "--dry-run=client",
 		"--namespace", namespace, "--values", "-", "--", release, dir)
 	cmd.Stdin = bytes.NewReader(values)
 	start := time.Now()
 	output, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("helm template: %w", ctx.Err())
+			return nil, fmt.Errorf("ошибка команды helm template: %w", ctx.Err())
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			return nil, fmt.Errorf("helm template: %w: %s", err, bytes.TrimSpace(exit.Stderr))
+			return nil, fmt.Errorf("ошибка команды helm template: %w: %s", err, bytes.TrimSpace(exit.Stderr))
 		}
-		return nil, fmt.Errorf("helm template: %w", err)
+		return nil, fmt.Errorf("ошибка команды helm template: %w", err)
 	}
 	manifests, err := splitManifests(output)
 	if err != nil {
@@ -55,9 +57,9 @@ func Render(ctx context.Context, chartDir, release, namespace string, values []b
 	}
 	logger := slog.Default()
 	if id, ok := strings.CutPrefix(namespace, "openpage-"); ok && validate.UUID(id) {
-		logger = logger.With("project_id", id)
+		logger = logging.Project(ctx, id)
 	}
-	logger.Info("Helm подготовил манифесты", "manifests", len(manifests), "duration", time.Since(start))
+	logger.Info("Helm подготовил манифесты", "event", "manifest.rendered", "manifests", len(manifests), "duration", time.Since(start))
 	return manifests, nil
 }
 
@@ -75,7 +77,7 @@ func splitManifests(output []byte) ([]Manifest, error) {
 		}
 		manifest, err := ParseManifest(content)
 		if err != nil {
-			return nil, fmt.Errorf("read rendered manifest %d: %w", i+1, err)
+			return nil, fmt.Errorf("не удалось прочитать сформированный манифест %d: %w", i+1, err)
 		}
 		manifests = append(manifests, manifest)
 	}

@@ -2,6 +2,7 @@ package ciadapter
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ func checkLocalRegistry(registry string) error {
 	host, port, err := net.SplitHostPort(registry)
 	n, portErr := strconv.ParseUint(port, 10, 16)
 	if err != nil || len(validation.IsDNS1123Subdomain(host)) > 0 || portErr != nil || n == 0 {
-		return errors.New("CI_LOCAL_REGISTRY must be a DNS hostname and port, e.g. registry:5000")
+		return errors.New("в CI_LOCAL_REGISTRY укажите DNS-имя и порт, например registry:5000")
 	}
 	return nil
 }
@@ -71,7 +72,7 @@ func addRegistryAlias(ctx context.Context, pod *unstructured.Unstructured, regis
 	}
 	addrs, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 	if err != nil || len(addrs) == 0 {
-		return fmt.Errorf("cannot resolve local registry %s", host)
+		return errors.New("не удалось определить адрес локального реестра образов")
 	}
 	return unstructured.SetNestedSlice(pod.Object, []any{map[string]any{
 		"ip": addrs[0].String(), "hostnames": []any{host},
@@ -136,6 +137,17 @@ func localBuildPod(b *build, service string) *unstructured.Unstructured {
 	return pod
 }
 
+// Точный отпечаток аргумента до перевода комментариев в scan.sh. Так уже запущенные
+// Pod пройдут проверку после обновления адаптера без ослабления проверки команд.
+func previousScan(args any) bool {
+	values, ok := args.([]any)
+	if !ok || len(values) != 1 {
+		return false
+	}
+	script, ok := values[0].(string)
+	return ok && fmt.Sprintf("%x", sha256.Sum256([]byte(script))) == "96504c175eef34e0ec8295c32388635212a87527ab121e20ddba54e070d41167"
+}
+
 // При проверке Pod сравниваем команды и параметры сборки. Поля, которые
 // планировщик и kubelet добавляют по умолчанию, могут отличаться.
 func verifyPodSpec(pod, expected *unstructured.Unstructured) error {
@@ -158,14 +170,17 @@ func verifyPodSpec(pod, expected *unstructured.Unstructured) error {
 		actual, _, _ := unstructured.NestedSlice(pod.Object, "spec", key)
 		want, _, _ := unstructured.NestedSlice(expected.Object, "spec", key)
 		if len(actual) != len(want) || len(want) == 0 {
-			return errors.New("unexpected number of build containers")
+			return errors.New("количество контейнеров сборки отличается от ожидаемого")
 		}
 		for i := range actual {
 			container, _ := actual[i].(map[string]any)
 			required := want[i].(map[string]any)
 			for _, field := range []string{"name", "image", "command", "args", "workingDir", "env", "volumeMounts"} {
 				if !reflect.DeepEqual(container[field], required[field]) {
-					return fmt.Errorf("unexpected build Pod %s %s", key, field)
+					if field == "args" && required["name"] == "scan" && previousScan(container[field]) {
+						continue
+					}
+					return fmt.Errorf("в Pod сборки значение поля %s.%s отличается от ожидаемого", key, field)
 				}
 			}
 		}

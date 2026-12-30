@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/logging"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
@@ -28,7 +30,7 @@ type projectCleaner struct {
 
 func (c projectCleaner) runStep(ctx context.Context, id, step string) (bool, error) {
 	if !validate.UUID(id) {
-		return false, errors.New("invalid project UUID")
+		return false, errors.New("некорректный UUID проекта")
 	}
 	timeout := c.apiTimeout
 	if step == "gitops" {
@@ -48,14 +50,20 @@ func (c projectCleaner) runStep(ctx context.Context, id, step string) (bool, err
 		err := c.ghcr.deletePackages(ctx, id)
 		return err == nil, err
 	default:
-		return false, errors.New("unknown cleanup step")
+		return false, errors.New("неизвестный шаг очистки")
 	}
 }
 
-func (s scheduler) reconcileDeletions(ctx context.Context) error {
+func (s scheduler) reconcileDeletions(ctx context.Context) (err error) {
+	ctx = logging.WithRequest(ctx, "")
+	if s.logger == nil {
+		s.logger = slog.Default()
+	}
+	s.logger = s.logger.With("request_id", logging.RequestID(ctx))
+	defer func() { s.logRetry(ctx, err) }()
 	items, err := s.engine.deletions(ctx)
 	if err != nil {
-		return fmt.Errorf("list project deletions: %w", err)
+		return fmt.Errorf("не удалось получить список заявок на удаление проектов: %w", err)
 	}
 	for _, d := range items {
 		if ctx.Err() != nil {
@@ -66,13 +74,13 @@ func (s scheduler) reconcileDeletions(ctx context.Context) error {
 		if step == "ghcr" {
 			// Прогресс Engine уже подтверждает очистку хранилища.
 			if err := os.Remove(filepath.Join(s.stateDir, cleanupFile(d.ID))); err != nil && !errors.Is(err, os.ErrNotExist) {
-				logger.Warn("Не удалось удалить локальный список томов", "error", err)
+				logger.Warn("Не удалось удалить локальный список томов", "event", "cleanup.state_failed", "error", logging.Cause(err))
 			}
 		}
-		done, err := s.cleanup.runStep(ctx, d.ID, step)
+		done, err := s.cleanup.runStep(logging.WithProjectLogger(ctx, logger), d.ID, step)
 		if err != nil {
 			if ctx.Err() == nil {
-				logger.Warn("Не удалось очистить ресурсы проекта, повторим позже", "error", err)
+				logger.Warn("Не удалось очистить ресурсы проекта, повторим позже", "event", "cleanup.retry", "error", logging.Cause(err))
 			}
 			continue
 		}
@@ -82,11 +90,11 @@ func (s scheduler) reconcileDeletions(ctx context.Context) error {
 		state, err := s.engine.confirmCleanup(ctx, d, step)
 		if err != nil {
 			if ctx.Err() == nil {
-				logger.Warn("Не удалось подтвердить очистку, повторим позже", "error", err)
+				logger.Warn("Не удалось подтвердить очистку, повторим позже", "event", "cleanup.unconfirmed", "error", logging.Cause(err))
 			}
 			continue
 		}
-		logger.Info("Этап очистки подтверждён", "status", state.Status)
+		logger.Info("Этап очистки подтверждён", "event", "cleanup.completed", "status", state.Status)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -97,10 +105,10 @@ func (s scheduler) reconcileDeletions(ctx context.Context) error {
 		OK bool `json:"ok"`
 	}
 	if err := s.django.request(ctx, http.MethodPost, reconcilePath, nil, &result, true); err != nil {
-		return fmt.Errorf("reconcile Django project deletions: %w", err)
+		return fmt.Errorf("не удалось сверить удаление проектов с Django: %w", err)
 	}
 	if !result.OK {
-		return errors.New("Django did not confirm deletion reconciliation")
+		return errors.New("Django не подтвердил сверку удалённых проектов")
 	}
 	return nil
 }

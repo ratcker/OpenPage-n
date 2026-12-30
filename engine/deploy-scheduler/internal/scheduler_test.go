@@ -27,12 +27,17 @@ type fakeGitOps struct {
 	writeErr      error
 	checkErr      error
 	acceptWrite   bool
+	interrupt     context.CancelFunc
 }
 
 func (g *fakeGitOps) Write(_ context.Context, _ string, manifests []generator.Manifest) error {
 	g.writes++
 	if g.writeErr == nil || g.acceptWrite {
 		g.published = manifests
+	}
+	if g.interrupt != nil {
+		g.interrupt()
+		return context.Canceled
 	}
 	return g.writeErr
 }
@@ -48,6 +53,7 @@ type testAPIs struct {
 	deferred       map[string]deliveryPatch
 	patches        []deliveryPatch
 	authCalls      int
+	requestIDs     []string
 	auth           func(w http.ResponseWriter, d delivery)
 	lostStart      bool
 	lostFinish     bool
@@ -60,6 +66,7 @@ func newTestScheduler(t *testing.T, a *testAPIs, g *fakeGitOps) scheduler {
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		a.requestIDs = append(a.requestIDs, r.Header.Get("X-Request-ID"))
 		if r.Header.Get("Authorization") != "Bearer engine-token" {
 			t.Error("missing Engine bearer token")
 		}
@@ -140,6 +147,7 @@ func newTestScheduler(t *testing.T, a *testAPIs, g *fakeGitOps) scheduler {
 	django := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		a.requestIDs = append(a.requestIDs, r.Header.Get("X-Request-ID"))
 		a.authCalls++
 		if r.Method != "POST" || r.URL.Path != authorizePath ||
 			r.Header.Get("Authorization") != "Bearer django-token" || r.Header.Get("Content-Type") != "application/json" {
@@ -203,8 +211,12 @@ func TestDjangoDeferralAndNextProject(t *testing.T) {
 			a.mu.Lock()
 			pending := a.deferred[one.ID]
 			a.mu.Unlock()
-			if pending.Status != "pending" || pending.Attempt != 1 || pending.LastError == "" || g.writes != 0 {
-				t.Fatal("Django denial or failure did not release delivery")
+			reason := "Django не разрешил развёртывание"
+			if unavailable {
+				reason = "не удалось проверить разрешение на развёртывание в Django"
+			}
+			if pending.Status != "pending" || pending.Attempt != 1 || pending.LastError != reason || g.writes != 0 {
+				t.Fatalf("ожидалась отложенная доставка с причиной %q, получена %q", reason, pending.LastError)
 			}
 			step(t, s)
 			a.mu.Lock()
@@ -262,9 +274,43 @@ func TestSchedulerRecoversLostHTTPResponses(t *testing.T) {
 	}
 	out := logs.String()
 	if strings.Count(out, "status=published") != 1 || !strings.Contains(out, "delivery_id="+d.ID) ||
+		!strings.Contains(out, "request_id=") || !strings.Contains(out, "build_id="+d.BuildID) ||
 		!strings.Contains(out, "attempt_id="+id) || !strings.Contains(out, "saved_manifests=true") ||
 		strings.Contains(out, ciphertext()) {
 		t.Error("expected one publication log with the recovered attempt and no credentials")
+	}
+}
+
+func TestInterruptedPublicationResumesSameAttempt(t *testing.T) {
+	requireHelm(t)
+	a := &testAPIs{queue: []delivery{sampleDelivery(t)}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := &fakeGitOps{interrupt: cancel}
+	s := newTestScheduler(t, a, g)
+	// Удалённая ветка уже обновлена, но планировщик не успел подтвердить публикацию.
+	if err := s.reconcile(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected interruption: %v", err)
+	}
+	a.mu.Lock()
+	d := a.queue[0]
+	ids := append([]string(nil), a.requestIDs...)
+	a.mu.Unlock()
+	if d.Status != "publishing" || d.Attempts != 1 || len(ids) < 4 {
+		t.Fatal("interrupted publication lost its state")
+	}
+	for _, id := range ids {
+		if len(id) != 32 || id != ids[0] {
+			t.Fatal("Engine and Django requests must be correlated")
+		}
+	}
+	g.interrupt = nil
+	step(t, s)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.queue[0].Status != "published" || a.queue[0].AttemptID != d.AttemptID ||
+		g.writes != 1 || g.reads != 1 || a.requestIDs[len(ids)] == ids[0] {
+		t.Fatal("recovery must confirm the same attempt without another write")
 	}
 }
 

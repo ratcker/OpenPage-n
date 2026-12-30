@@ -56,7 +56,7 @@ spec:
             {{- end }}
             {{- range $key, $ref := $service.secretEnv }}
             {{- if hasKey ($service.env | default dict) $key }}
-              {{- fail (printf "service %q defines %q in both env and secretEnv" $name $key) }}
+              {{- fail (printf "в сервисе %q переменная %q задана одновременно в env и secretEnv" $name $key) }}
             {{- end }}
             - name: {{ $key | quote }}
               valueFrom:

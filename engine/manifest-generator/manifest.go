@@ -34,13 +34,13 @@ func ParseManifest(content string) (Manifest, error) {
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return Manifest{}, errors.New("expected one YAML document")
+		return Manifest{}, errors.New("ожидался один документ YAML")
 	}
 	if header.APIVersion == "" || header.Kind == "" || header.Metadata.Name == "" {
-		return Manifest{}, errors.New("missing apiVersion, kind or metadata.name")
+		return Manifest{}, errors.New("отсутствует apiVersion, kind или metadata.name")
 	}
 	if header.Kind != "Namespace" && header.Metadata.Namespace == "" {
-		return Manifest{}, errors.New("missing metadata.namespace")
+		return Manifest{}, errors.New("отсутствует metadata.namespace")
 	}
 	return Manifest{
 		APIVersion: header.APIVersion,
@@ -63,7 +63,7 @@ func ManifestFilename(manifest Manifest) (string, error) {
 	parts = append(parts, manifest.Name)
 	for _, part := range parts {
 		if !filenamePart.MatchString(part) {
-			return "", fmt.Errorf("invalid filename component %q for %s/%s", part, manifest.Kind, manifest.Name)
+			return "", fmt.Errorf("недопустимая часть имени файла %q для %s/%s", part, manifest.Kind, manifest.Name)
 		}
 	}
 	name := strings.Join(parts, "_") + ".yaml"

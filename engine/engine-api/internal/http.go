@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -19,13 +18,19 @@ import (
 const dbTimeout = 5 * time.Second
 
 type api struct {
-	db *sql.DB
+	db    *sql.DB
+	probe chan struct{}
 }
 
 // NewHandler регистрирует маршруты API и, при включении, документацию.
 func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken string, docsEnabled bool) http.Handler {
-	a := api{db: db}
+	a := api{db: db, probe: make(chan struct{}, 1)}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.Handle("GET /readyz", logRequest("GET /readyz", http.HandlerFunc(a.ready)))
 	handle := func(pattern, token string, handler http.HandlerFunc) {
 		mux.Handle(pattern, logRequest(pattern, serviceAuth(token, handler)))
 	}
@@ -52,44 +57,41 @@ func NewHandler(db *sql.DB, platformToken, watcherToken, ciToken, schedulerToken
 	return mux
 }
 
-type responseStatus struct {
-	http.ResponseWriter
-	status int
+func (a api) ready(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if a.db == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if err := a.ping(ctx); err != nil {
+		logDatabaseError(w, err)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
-func (w *responseStatus) WriteHeader(status int) {
-	w.status = status
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func logRequest(pattern string, next http.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		resp := &responseStatus{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(resp, r)
-
-		level := slog.LevelInfo
-		switch {
-		case resp.status >= 500:
-			level = slog.LevelError
-		case resp.status >= 400:
-			level = slog.LevelWarn
-		case r.Method == http.MethodGet || r.Method == http.MethodHead,
-			r.Method == http.MethodPost && resp.status == http.StatusNoContent:
-			// Чтение состояния и пустые ответы очереди оставляем для отладки.
-			level = slog.LevelDebug
-		}
-
-		// В URL и теле запроса могут оказаться секреты. Пишем шаблон маршрута и проверенный UUID.
-		logger := slog.Default()
-		if !logger.Enabled(r.Context(), level) {
-			return
-		}
-		if id := strings.ToLower(r.PathValue("id")); validate.UUID(id) {
-			logger = logger.With("id", id)
-		}
-		logger.Log(r.Context(), level, "Запрос обработан", "route", pattern,
-			"status", resp.status, "duration", time.Since(start))
+// Драйвер может продолжать ждать данные в сокете после отмены контекста.
+// Ограничиваем и время ответа HTTP, и число зависших проверок на один экземпляр API.
+func (a api) ping(ctx context.Context) error {
+	select {
+	case a.probe <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := a.db.PingContext(ctx)
+		<-a.probe
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -97,7 +99,7 @@ func withID(next func(http.ResponseWriter, *http.Request, string)) http.HandlerF
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !validate.UUID(strings.ToLower(id)) {
-			writeError(w, http.StatusBadRequest, "id must be a UUID")
+			writeError(w, http.StatusBadRequest, "укажите id в формате UUID")
 			return
 		}
 		next(w, r, id)
@@ -123,7 +125,7 @@ func (a api) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validate.UUID(strings.ToLower(input.ID)) || !validate.RepositoryURL(input.RepoURL) {
-		writeError(w, http.StatusBadRequest, "id must be a UUID and repo_url must be a public HTTPS URL")
+		writeError(w, http.StatusBadRequest, "укажите id в формате UUID и публичный HTTPS-адрес репозитория в repo_url")
 		return
 	}
 	if err := normalizeConfig(input.Config); err != nil {
@@ -131,6 +133,7 @@ func (a api) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	record(w, "project_id", strings.ToLower(input.ID))
 	enabled := input.Enabled == nil || *input.Enabled
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
@@ -151,7 +154,7 @@ func (a api) configureProject(w http.ResponseWriter, r *http.Request, id string)
 		return
 	}
 	if input.PreviousRevision == nil || *input.PreviousRevision < 0 {
-		writeError(w, http.StatusBadRequest, "previous_revision must be nonnegative")
+		writeError(w, http.StatusBadRequest, "значение previous_revision не может быть отрицательным")
 		return
 	}
 	if err := normalizeConfig(input.Config); err != nil {
@@ -179,13 +182,16 @@ func (a api) observe(w http.ResponseWriter, r *http.Request, id string) {
 	if input.PreviousRevision == nil || *input.PreviousRevision < 0 ||
 		!validate.SHA(input.SHA) ||
 		(input.PreviousSHA != nil && !validate.SHA(*input.PreviousSHA)) {
-		writeError(w, http.StatusBadRequest, "expected a nonnegative previous_revision and valid Git SHA values")
+		writeError(w, http.StatusBadRequest, "укажите неотрицательное значение previous_revision и корректные SHA коммитов Git")
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 	p, err := recordObservation(ctx, a.db, id, input)
+	if err == nil && p.buildID != "" {
+		record(w, "build_id", p.buildID, "attempt", 1)
+	}
 	writeResult(w, http.StatusOK, p, err)
 }
 
@@ -202,7 +208,7 @@ func serviceAuth(token string, next http.HandlerFunc) http.Handler {
 			}
 		}
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		writeError(w, http.StatusUnauthorized, "требуется авторизация")
 	})
 }
 
@@ -212,14 +218,16 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := decoder.Decode(dst); err == nil && decoder.Decode(new(json.RawMessage)) == io.EOF {
 		return true
 	}
-	writeError(w, http.StatusBadRequest, "invalid JSON request")
+	writeError(w, http.StatusBadRequest, "не удалось разобрать JSON в запросе")
 	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		record(w, "response_failed", true)
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
@@ -240,8 +248,10 @@ func writeResult(w http.ResponseWriter, status int, value any, err error) {
 	case errors.Is(err, errImageDigests), errors.Is(err, errBuildService):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusServiceUnavailable, "database request timed out")
+		logDatabaseError(w, err)
+		writeError(w, http.StatusServiceUnavailable, "истекло время ожидания ответа от базы данных")
 	default:
-		writeError(w, http.StatusInternalServerError, "database request failed")
+		logDatabaseError(w, err)
+		writeError(w, http.StatusInternalServerError, "не удалось выполнить запрос к базе данных")
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 func sampleBuild() build {
 	b := build{
+		Attempt: 1,
 		buildState: buildState{
 			ID: "b67a7810-ccbc-4ed0-85d5-bd89b10d3bc8", Status: "running",
 			PipelineRuns: map[string]string{}, ImageDigests: map[string]string{}, Cleanup: map[string]bool{},
