@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	generator "github.com/ratcker/OpenPage-n/engine/manifest-generator"
@@ -32,6 +33,7 @@ var localResources = map[string]schema.GroupVersionResource{
 	"StatefulSet":           {Group: "apps", Version: "v1", Resource: "statefulsets"},
 	"SealedSecret":          {Group: "bitnami.com", Version: "v1alpha1", Resource: "sealedsecrets"},
 	"Ingress":               {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	"NetworkPolicy":         {Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
 }
 
 type localRelease struct {
@@ -45,6 +47,7 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 		return release, errors.New("некорректный UUID проекта")
 	}
 	namespace := "openpage-" + id
+	var isolation *unstructured.Unstructured
 	for _, m := range manifests {
 		obj := &unstructured.Unstructured{}
 		data, err := yaml.ToJSON([]byte(m.Content))
@@ -65,6 +68,12 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 			continue
 		}
 		switch obj.GetKind() {
+		case "NetworkPolicy":
+			if strings.HasPrefix(obj.GetName(), "gateway-") {
+				if err := localGatewayPolicy(obj); err != nil {
+					return release, err
+				}
+			}
 		case "HTTPRoute":
 			if err := localIngress(obj); err != nil {
 				return release, err
@@ -89,12 +98,35 @@ func localManifests(id string, manifests []generator.Manifest) (localRelease, er
 		}
 		annotations[manifestHash] = fmt.Sprintf("%x", sha256.Sum256(spec))
 		obj.SetAnnotations(annotations)
+		if obj.GetKind() == "NetworkPolicy" && obj.GetName() == "project-internal" {
+			isolation = obj
+			continue
+		}
 		release.objects = append(release.objects, obj)
 	}
-	if release.namespace == nil || len(release.objects) == 0 {
+	if release.namespace == nil || isolation == nil || len(release.objects) == 0 {
 		return release, errors.New("неполный набор ресурсов для выпуска проекта")
 	}
+	// В K3s применяем изоляцию до создания первых подов.
+	release.objects = append([]*unstructured.Unstructured{isolation}, release.objects...)
 	return release, nil
+}
+
+// В kube-system работают и другие сервисы. Пускаем только Traefik.
+func localGatewayPolicy(policy *unstructured.Unstructured) error {
+	rules, _, err := unstructured.NestedSlice(policy.Object, "spec", "ingress")
+	if err != nil || len(rules) != 1 {
+		return errors.New("ожидалось одно входящее правило для шлюза")
+	}
+	rule, ok := rules[0].(map[string]any)
+	if !ok {
+		return errors.New("некорректное правило для шлюза")
+	}
+	rule["from"] = []any{map[string]any{
+		"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "kube-system"}},
+		"podSelector":       map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "traefik"}},
+	}}
+	return unstructured.SetNestedSlice(policy.Object, rules, "spec", "ingress")
 }
 
 // При замене Gateway на Traefik сохраняем хост, порт и путь без переписывания префикса.

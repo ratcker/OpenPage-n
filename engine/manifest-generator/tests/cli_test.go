@@ -59,7 +59,7 @@ func TestCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := generate(relative)
-	if !strings.Contains(report, "Создано манифестов: 6") || !strings.Contains(report, "Каталог манифестов: "+outputDir) {
+	if !strings.Contains(report, "Создано манифестов: 9") || !strings.Contains(report, "Каталог манифестов: "+outputDir) {
 		t.Fatalf("unexpected CLI output:\n%s", report)
 	}
 	if !strings.Contains(report, "\"component\":\"manifest-generator\"") || !strings.Contains(report, "\"project_id\":\""+spec.Project.ID) {
@@ -67,6 +67,7 @@ func TestCLI(t *testing.T) {
 	}
 	namespace := "openpage-" + spec.Project.ID
 	namespaceFile := "00_namespace_v1_" + namespace + ".yaml"
+	policy := "networkpolicy_networking.k8s.io_v1_" + namespace + "_"
 	frontend := "deployment_apps_v1_" + namespace + "_frontend-8335043597c8.yaml"
 	frontendService := "service_v1_" + namespace + "_frontend-8335043597c8.yaml"
 	first := readManifestFiles(t, outputDir)
@@ -74,6 +75,9 @@ func TestCLI(t *testing.T) {
 		frontend,
 		frontendService,
 		namespaceFile,
+		policy + "project-internal.yaml",
+		policy + "gateway-frontend.yaml",
+		policy + "gateway-backend.yaml",
 		"deployment_apps_v1_" + namespace + "_backend-2d5a602407eb.yaml",
 		"service_v1_" + namespace + "_backend-2d5a602407eb.yaml",
 		"httproute_gateway.networking.k8s.io_v1_" + namespace + "_" + namespace + ".yaml",
@@ -82,7 +86,7 @@ func TestCLI(t *testing.T) {
 			t.Errorf("missing %s", name)
 		}
 	}
-	if len(first) != 6 || !strings.Contains(first[frontend], "replicas: 2") {
+	if len(first) != 9 || !strings.Contains(first[frontend], "replicas: 2") {
 		t.Fatalf("unexpected initial result: %d files, frontend Deployment:\n%s", len(first), first[frontend])
 	}
 
@@ -92,7 +96,7 @@ func TestCLI(t *testing.T) {
 	writeRelease(t, release, spec)
 	generate(project)
 	updated := readManifestFiles(t, outputDir)
-	if len(updated) != 6 || !strings.Contains(updated[frontend], "replicas: 3") {
+	if len(updated) != 9 || !strings.Contains(updated[frontend], "replicas: 3") {
 		t.Fatalf("unexpected updated result: %d files, frontend Deployment:\n%s", len(updated), updated[frontend])
 	}
 
@@ -109,10 +113,11 @@ func TestCLI(t *testing.T) {
 	valid := writeRelease(t, release, spec)
 	generate(project)
 	current := readManifestFiles(t, outputDir)
-	if len(current) != 3 || current[namespaceFile] != updated[namespaceFile] ||
+	if len(current) != 4 || current[namespaceFile] != updated[namespaceFile] ||
+		current[policy+"project-internal.yaml"] != updated[policy+"project-internal.yaml"] ||
 		strings.TrimSpace(current[frontend]) != strings.TrimSpace(updated[frontend]) ||
 		strings.TrimSpace(current[frontendService]) != strings.TrimSpace(updated[frontendService]) {
-		t.Fatalf("want only the Namespace and frontend resources, got %d files", len(current))
+		t.Fatalf("ожидались пространство имён, изоляция и ресурсы frontend, получено файлов: %d", len(current))
 	}
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
 		t.Fatalf("cleanup changed the symlink target: %q, %v", data, err)
@@ -182,8 +187,8 @@ func TestCLI(t *testing.T) {
 		report := generate(dir)
 		out := filepath.Join(dir, "manifests")
 		files := readManifestFiles(t, out)
-		if len(files) != 10 || !strings.Contains(report, "Создано манифестов: 10") {
-			t.Fatalf("want 10 stateful manifests, got %d\n%s", len(files), report)
+		if len(files) != 13 || !strings.Contains(report, "Создано манифестов: 13") {
+			t.Fatalf("ожидалось 13 манифестов с PostgreSQL, получено %d\n%s", len(files), report)
 		}
 		generate(dir)
 		if got := readManifestFiles(t, out); !reflect.DeepEqual(got, files) {

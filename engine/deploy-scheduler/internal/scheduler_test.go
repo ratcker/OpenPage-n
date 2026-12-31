@@ -314,6 +314,24 @@ func TestInterruptedPublicationResumesSameAttempt(t *testing.T) {
 	}
 }
 
+func TestRecoverReleaseWithoutIsolation(t *testing.T) {
+	requireHelm(t)
+	d := sampleDelivery(t)
+	d.Status, d.Attempts, d.AttemptID = "publishing", 1, "843ecbb6-5aef-4b3a-9a73-04907be5b2d9"
+	writer := new(fakeGitOps)
+	s := newTestScheduler(t, &testAPIs{queue: []delivery{d}}, writer)
+	if err := s.saveAttempt(d, []generator.Manifest{{Kind: "Deployment", Name: "backend"}}); err != nil {
+		t.Fatal(err)
+	}
+	step(t, s)
+	for _, m := range writer.published {
+		if m.Kind == "NetworkPolicy" && m.Name == "project-internal" {
+			return
+		}
+	}
+	t.Fatal("при восстановлении выпуска не добавлена изоляция проекта")
+}
+
 func TestSchedulerDoesNotWriteStaleRelease(t *testing.T) {
 	requireHelm(t)
 	a := &testAPIs{queue: []delivery{sampleDelivery(t)}, staleAtRefresh: true}

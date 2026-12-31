@@ -82,9 +82,23 @@ func TestLocalDelivery(t *testing.T) {
 	if _, err := localManifests(d.ID, first); err == nil {
 		t.Fatal("accepted a different project's namespace")
 	}
+	if release.objects[0].GetName() != "project-internal" {
+		t.Fatal("изоляцию нужно применить до запуска сервисов")
+	}
+	gatewayPolicies := 0
 	var ingress, pvc, sealed bool
 	for _, obj := range release.objects {
 		switch obj.GetKind() {
+		case "NetworkPolicy":
+			if obj.GetName() == "project-internal" {
+				continue
+			}
+			gatewayPolicies++
+			data, _ := obj.MarshalJSON()
+			if !strings.Contains(string(data), `"kubernetes.io/metadata.name":"kube-system"`) ||
+				!strings.Contains(string(data), `"app.kubernetes.io/name":"traefik"`) {
+				t.Fatalf("политика %s не настроена на Traefik", obj.GetName())
+			}
 		case "Ingress":
 			data, _ := obj.MarshalJSON()
 			ingress = field(obj, "spec", "ingressClassName") == "traefik" &&
@@ -96,6 +110,9 @@ func TestLocalDelivery(t *testing.T) {
 		case "SealedSecret":
 			sealed = field(obj, "spec", "encryptedData", "password") == ciphertext()
 		}
+	}
+	if gatewayPolicies != 2 {
+		t.Fatalf("ожидались правила для обоих сервисов, получено %d", gatewayPolicies)
 	}
 	if !ingress || !pvc || !sealed {
 		t.Fatalf("local ingress=%v, local-path=%v, sealed secret=%v", ingress, pvc, sealed)

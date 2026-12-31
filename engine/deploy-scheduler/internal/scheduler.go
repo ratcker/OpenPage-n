@@ -137,7 +137,7 @@ func (s scheduler) recover(ctx context.Context, d delivery) error {
 		return s.finish(ctx, d, "pending", "проект отключён", hadSaved && !s.exclusiveProjectPaths)
 	}
 	if !hadSaved {
-		// Запись ещё не начиналась. Перед публикацией заново проверим разрешение и настройки.
+		// Перед новой публикацией заново проверим разрешение и настройки.
 		manifests = nil
 	}
 	return s.prepareAndPublish(ctx, d, manifests)

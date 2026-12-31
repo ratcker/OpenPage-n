@@ -82,7 +82,7 @@ rules:
     resources: [deployments, statefulsets]
     verbs: [get, list, create, patch, delete]
   - apiGroups: [networking.k8s.io]
-    resources: [ingresses]
+    resources: [ingresses, networkpolicies]
     verbs: [get, list, create, patch, delete]
   - apiGroups: [bitnami.com]
     resources: [sealedsecrets]

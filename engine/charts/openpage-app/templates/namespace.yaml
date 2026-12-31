@@ -6,6 +6,9 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ $name | quote }}
+  # Argo CD создаёт пространство имён, затем изоляцию и только потом приложения.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
   labels:
     openpage/project-id: {{ .Values.project.id | lower | quote }}
     openpage.networking/allow-gateway: "true"

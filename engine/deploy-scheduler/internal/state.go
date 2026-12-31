@@ -34,7 +34,13 @@ func (s scheduler) loadAttempt(d delivery) ([]generator.Manifest, error) {
 	if len(saved.Manifests) == 0 {
 		return nil, errors.New("запись о сохранённых манифестах пуста")
 	}
-	return saved.Manifests, nil
+	// Выпуск, прерванный до обновления чарта, нужно пересобрать с изоляцией.
+	for _, m := range saved.Manifests {
+		if m.Kind == "NetworkPolicy" && m.Name == "project-internal" {
+			return saved.Manifests, nil
+		}
+	}
+	return nil, nil
 }
 
 func (s scheduler) saveAttempt(d delivery, manifests []generator.Manifest) error {

@@ -40,6 +40,9 @@ func TestRender(t *testing.T) {
 		{"apps/v1", "Deployment", "frontend-8335043597c8", namespace, "replicas: 2"},
 		{"gateway.networking.k8s.io/v1", "HTTPRoute", namespace, namespace, `value: "/api"`},
 		{"v1", "Namespace", namespace, "", "pod-security.kubernetes.io/enforce: restricted"},
+		{"networking.k8s.io/v1", "NetworkPolicy", "gateway-backend", namespace, "port: 8000"},
+		{"networking.k8s.io/v1", "NetworkPolicy", "gateway-frontend", namespace, "port: 80"},
+		{"networking.k8s.io/v1", "NetworkPolicy", "project-internal", namespace, "podSelector: {}"},
 		{"v1", "Service", "backend-2d5a602407eb", namespace, "port: 8000"},
 		{"v1", "Service", "frontend-8335043597c8", namespace, "port: 80"},
 	}

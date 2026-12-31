@@ -35,7 +35,8 @@ class TestRender(unittest.TestCase):
         docs = self.render(self.values)
         self.assertCountEqual(
             [doc["kind"] for doc in docs],
-            ["Namespace", "Deployment", "Deployment", "Service", "Service", "HTTPRoute"],
+            ["Namespace", "Deployment", "Deployment", "Service", "Service", "HTTPRoute",
+             "NetworkPolicy", "NetworkPolicy", "NetworkPolicy"],
         )
         namespace, = (doc["metadata"] for doc in docs if doc["kind"] == "Namespace")
         self.assertEqual(namespace["name"], "openpage-" + self.values["project"]["id"])
@@ -102,6 +103,31 @@ class TestRender(unittest.TestCase):
             for item in self.values["routes"]
         ])
 
+    def test_project_isolation(self):
+        values = yaml.safe_load((CHART / "tests/values-stateful.yaml").read_text())
+        # У frontend два маршрута, а backend и PostgreSQL доступны только внутри проекта.
+        values["routes"][1]["service"] = "frontend"
+        values["gateway"]["namespace"] = "public-gateway"
+        docs = self.render(values)
+        policies = {doc["metadata"]["name"]: doc["spec"] for doc in docs if doc["kind"] == "NetworkPolicy"}
+        self.assertEqual(set(policies), {"project-internal", "gateway-frontend"})
+        self.assertEqual(policies["project-internal"], {
+            "podSelector": {},
+            "policyTypes": ["Ingress"],
+            "ingress": [{"from": [{"podSelector": {}}]}],
+        })
+        self.assertEqual(policies["gateway-frontend"], {
+            "podSelector": {"matchLabels": {
+                "app.kubernetes.io/name": "frontend",
+                "openpage/project-id": values["project"]["id"],
+            }},
+            "policyTypes": ["Ingress"],
+            "ingress": [{
+                "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "public-gateway"}}}],
+                "ports": [{"protocol": "TCP", "port": 80}],
+            }],
+        })
+
     def test_internal_service_and_worker(self):
         backend = self.values["services"]["backend"]
         self.values["services"] = {
@@ -115,7 +141,8 @@ class TestRender(unittest.TestCase):
         self.values["routes"] = []
         self.values["gateway"] = {}
         docs = self.render(self.values)
-        self.assertCountEqual([doc["kind"] for doc in docs], ["Namespace", "Deployment", "Deployment", "Service"])
+        self.assertCountEqual([doc["kind"] for doc in docs],
+                              ["Namespace", "Deployment", "Deployment", "Service", "NetworkPolicy"])
         namespace, = (doc["metadata"] for doc in docs if doc["kind"] == "Namespace")
         self.assertEqual(namespace["labels"]["openpage.networking/allow-gateway"], "true")
         deployments = [doc for doc in docs if doc["kind"] == "Deployment"]
@@ -146,7 +173,8 @@ class TestRender(unittest.TestCase):
         self.assertCountEqual(
             [doc["kind"] for doc in docs],
             ["Namespace", "Deployment", "Deployment", "StatefulSet", "Service", "Service",
-             "Service", "PersistentVolumeClaim", "HTTPRoute", "SealedSecret"],
+             "Service", "PersistentVolumeClaim", "HTTPRoute", "SealedSecret",
+             "NetworkPolicy", "NetworkPolicy", "NetworkPolicy"],
         )
         namespace, = (doc["metadata"]["name"] for doc in docs if doc["kind"] == "Namespace")
         self.assertTrue(all(

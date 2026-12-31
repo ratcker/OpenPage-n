@@ -195,7 +195,7 @@ func TestRenderBuiltValues(t *testing.T) {
 	for _, manifest := range manifests {
 		got[manifest.Kind]++
 	}
-	want := map[string]int{"Namespace": 1, "Deployment": 2, "Service": 2, "HTTPRoute": 1}
+	want := map[string]int{"Namespace": 1, "Deployment": 2, "Service": 2, "HTTPRoute": 1, "NetworkPolicy": 3}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got resource counts %v, want %v", got, want)
 	}
