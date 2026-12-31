@@ -97,6 +97,27 @@ func TestReleaseSpec(t *testing.T) {
 	}
 }
 
+func TestDatabaseURLReservedOnlyWithPostgreSQL(t *testing.T) {
+	db := &postgresSettings{Host: "postgresql", Port: 5432, Database: "app", User: "app", EncryptedPassword: ciphertext()}
+	for _, source := range []string{"env", "secrets"} {
+		t.Run(source, func(t *testing.T) {
+			d := sampleDelivery(t)
+			if source == "env" {
+				d.Config.Env["DATABASE_URL"] = "postgresql://db.example.org/app"
+			} else {
+				d.Config.Secrets = map[string]string{"DATABASE_URL": ciphertext()}
+			}
+			if _, err := releaseSpec(d, nil); err != nil {
+				t.Fatal(err)
+			}
+			d.Config.PostgreSQL.Enabled = true
+			if _, err := releaseSpec(d, db); err == nil {
+				t.Fatal("accepted runtime collision with DATABASE_URL")
+			}
+		})
+	}
+}
+
 func TestReleaseRejectsIncompatibleConfig(t *testing.T) {
 	d := sampleDelivery(t)
 	d.Config.PostgreSQL.Enabled = true

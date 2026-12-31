@@ -61,6 +61,7 @@ class TestRender(unittest.TestCase):
             self.assertEqual(spec["progressDeadlineSeconds"], 600)
             self.assertEqual(spec["strategy"]["rollingUpdate"], {"maxSurge": 1, "maxUnavailable": 0})
             self.assertEqual(container["image"], config["image"])
+            self.assertNotIn("DATABASE_URL", [item["name"] for item in container.get("env", [])])
             self.assertEqual(container["resources"], config["resources"])
             self.assertEqual(container.get("readinessProbe"), config.get("readinessProbe"))
             labels = spec["selector"]["matchLabels"]
@@ -184,11 +185,19 @@ class TestRender(unittest.TestCase):
         self.assertEqual(secret["spec"]["encryptedData"], values["sealedSecrets"]["db-credentials"]["encryptedData"])
         ref = {"secretKeyRef": {"name": secret["metadata"]["name"], "key": "password"}}
         self.assertIn({"name": "POSTGRES_PASSWORD", "valueFrom": ref}, db["env"])
-        backend, = (container for doc in docs if doc["kind"] == "Deployment"
-                    for container in doc["spec"]["template"]["spec"]["containers"]
-                    if container["name"] == "backend")
-        self.assertIn({"name": "DB_PASSWORD", "valueFrom": ref}, backend["env"])
-        self.assertIn({"name": "DB_HOST", "value": "postgresql"}, backend["env"])
+        env = {container["name"]: container["env"] for doc in docs if doc["kind"] == "Deployment"
+               for container in doc["spec"]["template"]["spec"]["containers"]}
+        self.assertEqual(env["frontend"], [{"name": "API_PATH", "value": "/api"}])
+        self.assertNotIn("DATABASE_URL", [item["name"] for item in db["env"]])
+        self.assertIn({"name": "DB_PASSWORD", "valueFrom": ref}, env["backend"])
+        self.assertIn({"name": "DB_HOST", "value": "postgresql"}, env["backend"])
+        names = [item["name"] for item in env["backend"]]
+        self.assertEqual(names.count("DATABASE_URL"), 1)
+        url_index = names.index("DATABASE_URL")
+        for key in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"):
+            self.assertLess(names.index(key), url_index)
+        self.assertEqual(env["backend"][url_index]["value"],
+                         "postgresql://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)")
         route, = (doc["spec"] for doc in docs if doc["kind"] == "HTTPRoute")
         self.assertTrue(all(rule["backendRefs"][0]["name"] != statefulset["serviceName"] for rule in route["rules"]))
         self.assertNotIn("fixture-only-password", yaml.safe_dump(docs))
@@ -210,6 +219,19 @@ class TestRender(unittest.TestCase):
         invalid = deepcopy(values)
         invalid["services"]["backend"]["env"]["DB_PASSWORD"] = "plaintext"
         self.assertIn("одновременно в env и secretEnv", self.helm(invalid).stderr)
+
+        for section in ("env", "secretEnv"):
+            with self.subTest(section=section):
+                invalid = deepcopy(values)
+                config = invalid["services"]["backend"][section]
+                config["DATABASE_URL"] = config["DB_PASSWORD"] if section == "secretEnv" else "override"
+                self.assertIn("DATABASE_URL зарезервирована", self.helm(invalid).stderr)
+
+        for section, key in (("env", "DB_PORT"), ("secretEnv", "DB_PASSWORD")):
+            with self.subTest(missing=key):
+                invalid = deepcopy(values)
+                del invalid["services"]["backend"][section][key]
+                self.assertIn(f"для DATABASE_URL требуется {key}", self.helm(invalid).stderr)
 
     def test_invalid_values(self):
         for key, invalid in [

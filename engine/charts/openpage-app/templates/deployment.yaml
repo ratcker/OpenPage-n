@@ -1,5 +1,21 @@
 {{- range $name, $service := .Values.services }}
 {{- $identity := dict "projectID" $.Values.project.id "service" $name }}
+{{- $env := $service.env | default dict }}
+{{- $secretEnv := $service.secretEnv | default dict }}
+{{- $postgresBackend := and (eq $name "backend") $.Values.postgresql }}
+{{- if $postgresBackend }}
+  {{- if or (hasKey $env "DATABASE_URL") (hasKey $secretEnv "DATABASE_URL") }}
+    {{- fail "Переменная DATABASE_URL зарезервирована для PostgreSQL" }}
+  {{- end }}
+  {{- range $key := list "DB_HOST" "DB_PORT" "DB_NAME" "DB_USER" }}
+    {{- if not (get $env $key) }}
+      {{- fail (printf "для DATABASE_URL требуется %s в env" $key) }}
+    {{- end }}
+  {{- end }}
+  {{- if not (hasKey $secretEnv "DB_PASSWORD") }}
+    {{- fail "для DATABASE_URL требуется DB_PASSWORD в secretEnv" }}
+  {{- end }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,20 +64,24 @@ spec:
           ports:
             - containerPort: {{ . }}
           {{- end }}
-          {{- if or $service.env $service.secretEnv }}
+          {{- if or $env $secretEnv }}
           env:
-            {{- range $key, $value := $service.env }}
+            {{- range $key, $value := $env }}
             - name: {{ $key | quote }}
               value: {{ $value | quote }}
             {{- end }}
-            {{- range $key, $ref := $service.secretEnv }}
-            {{- if hasKey ($service.env | default dict) $key }}
+            {{- range $key, $ref := $secretEnv }}
+            {{- if hasKey $env $key }}
               {{- fail (printf "в сервисе %q переменная %q задана одновременно в env и secretEnv" $name $key) }}
             {{- end }}
             - name: {{ $key | quote }}
               valueFrom:
                 secretKeyRef:
                   {{- include "openpage-app.secretKeyRef" (dict "secrets" $.Values.sealedSecrets "ref" $ref) | nindent 18 }}
+            {{- end }}
+            {{- if $postgresBackend }}
+            - name: DATABASE_URL
+              value: "postgresql://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)"
             {{- end }}
           {{- end }}
           {{- with $service.readinessProbe }}

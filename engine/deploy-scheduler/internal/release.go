@@ -92,7 +92,7 @@ func releaseSpec(d delivery, db *postgresSettings) (generator.ReleaseSpec, error
 		db.User != "app" || db.EncryptedPassword == "" {
 		return generator.ReleaseSpec{}, errors.New("настройки PostgreSQL из Django не соответствуют требованиям чарта")
 	}
-	for _, key := range []string{"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+	for _, key := range []string{"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DATABASE_URL"} {
 		_, env := d.Config.Env[key]
 		_, secret := d.Config.Secrets[key]
 		if env || secret {

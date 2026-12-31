@@ -105,6 +105,8 @@ class RegistrationTests(TransactionTestCase):
             {"repo_url": "https://git.example.org/team/app.git?"},
             {"config": {**self.config, "env": {"DB_USER": "user"}}},
             {"config": {**self.config, "secrets": {"DB_PASSWORD": "plain"}}},
+            {"config": {**self.config, "env": {"DATABASE_URL": "override"}}},
+            {"config": {**self.config, "secrets": {"DATABASE_URL": "override"}}},
             {"config": {**self.config, "secrets": {"API_TOKEN": False}}},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValidationError):
@@ -112,6 +114,19 @@ class RegistrationTests(TransactionTestCase):
         seal.assert_not_called()
         send.assert_not_called()
         self.assertFalse(Project.objects.exists())
+
+    @patch("projects.services.seal_secret", return_value=RUNTIME_CIPHERTEXT)
+    @patch("projects.services.send_registration", return_value=1)
+    def test_external_database_url_without_managed_postgresql(self, send, seal):
+        url = "postgresql://db.example.org/app"
+        self.config["postgresql"]["enabled"] = False
+        self.config["secrets"] = {"DATABASE_URL": url}
+        project = register_project(**self.fields)
+        seal.assert_called_once_with(project.pk, "runtime-secrets", url)
+        self.assertEqual(
+            project.config["secrets"], {"DATABASE_URL": RUNTIME_CIPHERTEXT}
+        )
+        self.assertFalse(project.postgresql_encrypted_password)
 
     @patch("projects.services.seal_secret", side_effect=SecretEncryptionError("Ошибка"))
     @patch("projects.services.send_registration")

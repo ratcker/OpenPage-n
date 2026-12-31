@@ -11,7 +11,14 @@ INVALID_PATH_CHARS = re.compile(r"[\\:\x00-\x1f\x7f]")
 DNS_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
 DNS_NAME = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})+")
 SOURCE_SHA = re.compile(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
-POSTGRESQL_VARIABLES = {"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"}
+POSTGRESQL_VARIABLES = {
+    "DB_HOST",
+    "DB_PORT",
+    "DB_NAME",
+    "DB_USER",
+    "DB_PASSWORD",
+    "DATABASE_URL",
+}
 SERVICE = {
     "type": "object",
     "additionalProperties": False,
@@ -153,10 +160,13 @@ def validate_config(value, *, encrypted=True):
         )
     if "DB_PASSWORD" in env:
         raise ValidationError("Переменная DB_PASSWORD доступна только через secrets.")
-    if (value.get("postgresql") or {}).get("enabled") and POSTGRESQL_VARIABLES & (
-        env.keys() | secrets.keys()
-    ):
-        raise ValidationError("Переменные DB_* зарезервированы для PostgreSQL.")
+    if (value.get("postgresql") or {}).get("enabled"):
+        reserved = POSTGRESQL_VARIABLES & (env.keys() | secrets.keys())
+        if reserved:
+            raise ValidationError(
+                "PostgreSQL резервирует имена переменных %(names)s.",
+                params={"names": ", ".join(sorted(reserved))},
+            )
     if encrypted and not all(is_sealed_secret(secret) for secret in secrets.values()):
         raise ValidationError(
             "Значения в secrets должны быть в формате Sealed Secrets."

@@ -23,6 +23,7 @@ services:
       limits: {cpu: "500m", memory: "256Mi"}
     env:
       DB_HOST: postgresql
+      DB_PORT: "5432"
       DB_NAME: app
       DB_USER: app
     secretEnv:
