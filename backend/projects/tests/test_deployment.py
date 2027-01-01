@@ -119,7 +119,13 @@ class DeploymentTests(TestCase):
         self.assertEqual(self.authorize(source_sha=NEW_SHA).json(), {"allowed": False})
 
     def test_scheduler_returns_only_sealed_postgresql_credentials(self):
-        self.project.config["postgresql"] = {"enabled": True}
+        self.project.config = {
+            "services": {
+                "api": {"dockerfile": "Dockerfile", "port": 8000},
+                "worker": {"dockerfile": "jobs/Dockerfile", "database_access": True},
+            },
+            "postgresql": {"enabled": True},
+        }
         self.project.save(update_fields=["config"])
         self.approve()
         self.assertEqual(self.authorize().json(), {"allowed": False})

@@ -46,14 +46,26 @@ class ProjectCreateSerializer(serializers.Serializer):
     config = ProjectConfigField(
         write_only=True,
         help_text=(
-            "Нужен хотя бы один сервис, frontend или backend. "
+            "В services укажите сервисы по техническим именам. "
+            "Для публичных маршрутов требуется порт. "
             "env и secrets содержат строки с именами переменных вида APP_TOKEN. "
             "Имена не должны совпадать. secrets передаются в открытом виде."
         ),
     )
 
 
+class ProjectServiceSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    dockerfile = serializers.CharField()
+    context = serializers.CharField()
+    port = serializers.IntegerField(allow_null=True)
+    routes = serializers.ListField(child=serializers.CharField())
+    database_access = serializers.BooleanField()
+
+
 class ProjectSerializer(serializers.ModelSerializer):
+    services = serializers.DictField(child=ProjectServiceSerializer(), read_only=True)
+    postgresql_enabled = serializers.BooleanField(read_only=True)
     subdomain = serializers.SerializerMethodField()
     domain = serializers.SerializerMethodField()
     build_status = serializers.ChoiceField(
@@ -68,6 +80,8 @@ class ProjectSerializer(serializers.ModelSerializer):
             "repo_url",
             "subdomain",
             "domain",
+            "services",
+            "postgresql_enabled",
             "registration_status",
             "deletion_status",
             "build_status",

@@ -3,6 +3,7 @@ import logging
 from django.contrib import admin, messages
 from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import JSONField
 from django.http import Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
@@ -25,7 +26,7 @@ from .services import (
     request_project_deletion,
     retry_registration,
 )
-from .validators import is_sealed_secret
+from .validators import ProjectJSONDecoder, is_sealed_secret
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ def can_approve(project, state):
 
 @admin.register(Project)
 class ProjectAdmin(admin.ModelAdmin):
+    formfield_overrides = {JSONField: {"decoder": ProjectJSONDecoder}}
     change_form_template = "admin/projects/project/change_form.html"
     list_display = (
         "name",

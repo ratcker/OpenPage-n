@@ -81,19 +81,21 @@ def ensure_postgresql_password(project):
 
 
 def register_saved_project(project, body):
+    log_fields = {
+        "project_id": project.pk,
+        "service_names": sorted(project.config["services"]),
+    }
     try:
         revision = send_registration(project, body)
     except EngineRegistrationError as error:
         mark_registration_failed(project.pk)
-        logger.exception(
-            "project.registration_failed", extra={"project_id": project.pk}
-        )
+        logger.exception("project.registration_failed", extra=log_fields)
         error.project_id = project.pk
         raise
     project.registration_status = Project.RegistrationStatus.REGISTERED
     project.config_revision = revision
     project.save(update_fields=["registration_status", "config_revision", "updated_at"])
-    logger.info("project.registered", extra={"project_id": project.pk})
+    logger.info("project.registered", extra=log_fields)
     return project
 
 

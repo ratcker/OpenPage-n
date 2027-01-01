@@ -1,4 +1,6 @@
 import uuid
+from hashlib import sha256
+from posixpath import dirname, normpath
 
 from django.conf import settings
 from django.core.validators import RegexValidator
@@ -59,7 +61,7 @@ class Project(models.Model):
     config = models.JSONField(
         validators=[validate_config],
         help_text=(
-            "Укажите services с frontend и/или backend. "
+            "В services укажите сервисы по техническим именам и пути к Dockerfile. "
             "Дополнительно доступны postgresql, env и secrets (Sealed Secrets). "
             "Hostname формируется из поддомена и базового домена."
         ),
@@ -124,6 +126,25 @@ class Project(models.Model):
 
     def __str__(self):
         return self.name
+
+    @property
+    def services(self):
+        # Повторяем нормализацию Engine для показа проекта даже при потере
+        # ответа регистрации. В публичный ответ попадают только поля сервиса.
+        result = {}
+        for name, service in self.config["services"].items():
+            dockerfile = normpath(service["dockerfile"])
+            result[name] = {
+                "id": sha256(f"{self.pk}/{name}".encode()).hexdigest()[:32],
+                "dockerfile": dockerfile,
+                "context": normpath(
+                    service.get("context") or dirname(dockerfile) or "."
+                ),
+                "port": service.get("port"),
+                "routes": service.get("routes", []),
+                "database_access": service.get("database_access", False),
+            }
+        return result
 
     @property
     def postgresql_enabled(self):

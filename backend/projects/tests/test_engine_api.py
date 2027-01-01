@@ -18,12 +18,28 @@ from projects.models import Project
 )
 class EngineClientTests(SimpleTestCase):
     def setUp(self):
-        self.project = Project(repo_url="https://git.example.org/team/app.git")
-        self.body = b'{"config":{}}'
+        self.project = Project(
+            id=uuid.UUID("0812951a-c377-4045-8c09-83595bd5222d"),
+            repo_url="https://git.example.org/team/app.git",
+            config={"services": {"api": {"dockerfile": "http/./Dockerfile"}}},
+        )
+        self.body = json.dumps({"config": self.project.config}).encode()
         self.result = {
             "id": str(self.project.pk),
             "repo_url": self.project.repo_url,
             "config_revision": 1,
+            "config": {
+                "services": {
+                    "api": {
+                        "id": "9cbad76ec79404898d6e1f84ed4712f9",
+                        "dockerfile": "http/Dockerfile",
+                        "context": "http",
+                        "port": None,
+                        "routes": [],
+                        "database_access": False,
+                    }
+                }
+            },
         }
 
     @patch("projects.engine_api.HTTPConnection")
@@ -89,10 +105,19 @@ class EngineClientTests(SimpleTestCase):
     def test_rejects_an_invalid_confirmation(self, connection_class):
         response = connection_class.return_value.getresponse.return_value.__enter__.return_value
         response.status = 200
+        service = self.result["config"]["services"]["api"]
         for body in (
             b"<html>",
             json.dumps({**self.result, "id": str(uuid.uuid4())}).encode(),
             json.dumps({**self.result, "config_revision": True}).encode(),
+            json.dumps({**self.result, "config": None}).encode(),
+            json.dumps({**self.result, "config": {"services": {}}}).encode(),
+            json.dumps(
+                {
+                    **self.result,
+                    "config": {"services": {"api": {**service, "id": "0" * 32}}},
+                }
+            ).encode(),
         ):
             with self.subTest(body=body), self.assertRaises(EngineRegistrationError):
                 response.read.return_value = body

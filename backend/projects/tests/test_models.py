@@ -93,12 +93,135 @@ class ProjectTests(TestCase):
         )
         project.full_clean()
 
+    def test_service_ids_are_stable_across_reloads_and_unique_to_the_project(self):
+        project = self.project(
+            config={
+                "services": {
+                    "api": {"dockerfile": "api/./Dockerfile", "port": 65535},
+                    "worker": {"dockerfile": "Dockerfile"},
+                }
+            }
+        )
+        project.full_clean()
+        services = project.services
+        self.assertNotEqual(services["api"]["id"], services["worker"]["id"])
+        self.assertEqual(services["api"]["routes"], [])
+        self.assertEqual(services["api"]["context"], "api")
+        self.assertIsNone(services["worker"]["port"])
+        self.assertEqual(services["worker"]["context"], ".")
+        self.assertNotEqual(
+            services["api"]["id"],
+            self.project(config=project.config).services["api"]["id"],
+        )
+        project.save()
+        project.refresh_from_db()
+        self.assertEqual(project.services, services)
+
+    def test_service_names_and_count(self):
+        service = {"dockerfile": "Dockerfile"}
+        self.project(
+            config={"services": {"a": service, "a" * 63: service}}
+        ).full_clean()
+        for name in (
+            "",
+            "a" * 64,
+            "9web",
+            "-api",
+            "api-",
+            "web.api",
+            "web_api",
+            "сайт",
+            "api\n",
+            "localhost",
+            "postgresql",
+            "kubernetes",
+        ):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                self.project(config={"services": {name: service}}).full_clean()
+        with self.assertRaises(ValidationError):
+            self.project(
+                config={"services": dict.fromkeys(("api", "web", "bot"), service)}
+            ).full_clean()
+
+    def test_public_routes_are_unique_across_services(self):
+        def project(routes):
+            return self.project(
+                config={
+                    "services": {
+                        "api": {
+                            "dockerfile": "Dockerfile",
+                            "port": 1,
+                            "routes": ["/api"],
+                        },
+                        "web": {
+                            "dockerfile": "Dockerfile",
+                            "port": 1,
+                            "routes": routes,
+                        },
+                    }
+                }
+            )
+
+        project(["/", "/api/v1", "/%D0%B0", "/" + "a" * 1023]).full_clean()
+        project([f"/{n}" for n in range(15)]).full_clean()
+        for routes in (
+            ["/api"],
+            ["/api/"],
+            ["/%61pi"],
+            ["/auth", "/auth/"],
+            [f"/{n}" for n in range(16)],
+        ):
+            with self.subTest(routes=routes), self.assertRaises(ValidationError):
+                project(routes).full_clean()
+
+    def test_invalid_service_options(self):
+        service = {"dockerfile": "Dockerfile", "port": 8000}
+        for changes in (
+            {"id": "0" * 32},
+            {"name": "other"},
+            {"port": False},
+            {"port": 0},
+            {"port": None, "routes": ["/"]},
+            {"database_access": True},
+            {"database_access": "true"},
+            {"routes": "/api"},
+            {"routes": [1]},
+            {"routes": None},
+            {"env": {"TOKEN": "test"}},
+            {"resources": {}},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValidationError):
+                self.project(
+                    config={"services": {"bot": service | changes}}
+                ).full_clean()
+        for path in (
+            "",
+            "api",
+            "//",
+            "/v1//auth",
+            "/.",
+            "/../auth",
+            "/v1/%2e.",
+            "/api#foo",
+            "/api?foo",
+            "/api%2Fauth",
+            "/%5c",
+            "/%00",
+            "/api%",
+            "/hello world",
+            "/" + "a" * 1024,
+        ):
+            with self.subTest(path=path), self.assertRaises(ValidationError):
+                self.project(
+                    config={"services": {"api": {**service, "routes": [path]}}}
+                ).full_clean()
+
     def test_config_rejects_invalid_values(self):
         services = {"services": {"frontend": {"dockerfile": "Dockerfile"}}}
         for config in (
             {"postgresql": {"enabled": False}},
             {"services": {}},
-            {"services": {"worker": {"dockerfile": "Dockerfile"}}},
+            {"services": {"Worker": {"dockerfile": "Dockerfile"}}},
             {"services": {"frontend": {"context": "."}}},
             {"services": {"frontend": {"dockerfile": "web/../Dockerfile"}}},
             {"services": {"frontend": {"dockerfile": "Dockerfile", "context": "/web"}}},

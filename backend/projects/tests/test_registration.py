@@ -36,12 +36,43 @@ class RegistrationTests(TransactionTestCase):
             config=self.config,
         )
 
+    def test_admin_rejects_duplicate_service_names_and_preserves_saved_config(self):
+        admin = get_user_model().objects.create_superuser(
+            email="admin@example.com", name="Администратор"
+        )
+        self.client.force_login(admin)
+        url = reverse("admin:projects_project_add")
+        fields = {
+            **self.fields,
+            "owner": self.owner.pk,
+            "config": (
+                '{"services":{"bot":{"dockerfile":"Dockerfile"},'
+                '"bot":{"dockerfile":"Other"}}}'
+            ),
+        }
+        response = self.client.post(url, fields)
+        self.assertIn("config", response.context["adminform"].form.errors)
+        self.assertFalse(Project.objects.exists())
+
+        fields["config"] = '{"services":{"bot":{"dockerfile":"Dockerfile"}}}'
+        self.assertEqual(self.client.post(url, fields).status_code, 302)
+        project = Project.objects.get()
+        url = reverse("admin:projects_project_change", args=[project.pk])
+        fields["config"] = '{"services":{"renamed":{"dockerfile":"Dockerfile"}}}'
+        self.assertEqual(self.client.post(url, fields).status_code, 302)
+        project.refresh_from_db()
+        self.assertEqual(set(project.services), {"bot"})
+
     @patch("projects.services.secrets.token_urlsafe", return_value="пароль")
     @patch("projects.services.seal_secret")
     @patch("projects.services.send_registration")
     def test_saves_ciphertexts_before_request_and_reuses_them(
         self, send, seal, password
     ):
+        self.config["services"] = {
+            "api": {"dockerfile": "Dockerfile", "port": 8000, "routes": ["/api"]},
+            "bot": {"dockerfile": "bot/Dockerfile", "database_access": True},
+        }
         seal.side_effect = [RUNTIME_CIPHERTEXT, POSTGRESQL_CIPHERTEXT]
 
         def engine(project, body):
@@ -99,7 +130,22 @@ class RegistrationTests(TransactionTestCase):
     @patch("projects.services.seal_secret")
     @patch("projects.services.send_registration")
     def test_rejects_invalid_input_before_sealing(self, send, seal):
+        service = {"dockerfile": "Dockerfile"}
         for changes in (
+            {"config": {**self.config, "services": {"invalid_name": service}}},
+            {
+                "config": {
+                    **self.config,
+                    "services": {"bot": {**service, "routes": ["/"]}},
+                }
+            },
+            {
+                "config": {
+                    **self.config,
+                    "services": dict.fromkeys(("api", "bot", "web"), service),
+                }
+            },
+            {"config": {"services": {"bot": {**service, "database_access": True}}}},
             {"repo_url": "http://git.example.org/team/app.git"},
             {"repo_url": "https://127.0.0.1/team/app.git"},
             {"repo_url": "https://git.example.org/team/app.git?"},

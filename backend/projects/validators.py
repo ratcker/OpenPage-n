@@ -1,8 +1,9 @@
+import json
 import re
 from base64 import b64decode, b64encode
 from ipaddress import ip_address
 from posixpath import normpath
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
 from django.core.exceptions import ValidationError
 from jsonschema import Draft202012Validator
@@ -11,6 +12,11 @@ INVALID_PATH_CHARS = re.compile(r"[\\:\x00-\x1f\x7f]")
 DNS_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
 DNS_NAME = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})+")
 SOURCE_SHA = re.compile(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+MAX_SERVICES = 2
+MAX_ROUTES = 16
+SERVICE_NAME = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+RESERVED_SERVICES = {"postgresql", "kubernetes", "localhost"}
+ROUTE_PATH = re.compile(r"/(?:[a-zA-Z0-9._~!$&'()*+,;=:@/-]|%[0-9a-fA-F]{2})*")
 POSTGRESQL_VARIABLES = {
     "DB_HOST",
     "DB_PORT",
@@ -27,6 +33,12 @@ SERVICE = {
         "dockerfile": {"type": "string", "minLength": 1},
         "context": {"type": ["string", "null"]},
         "port": {"type": ["integer", "null"], "minimum": 1, "maximum": 65535},
+        "routes": {
+            "type": "array",
+            "maxItems": MAX_ROUTES,
+            "items": {"type": "string", "maxLength": 1024},
+        },
+        "database_access": {"type": "boolean"},
     },
 }
 VARIABLE_NAME = {"type": "string", "pattern": r"\A[A-Za-z_][A-Za-z0-9_]*\Z"}
@@ -41,8 +53,8 @@ CONFIG_VALIDATOR = Draft202012Validator(
             "services": {
                 "type": "object",
                 "minProperties": 1,
-                "additionalProperties": False,
-                "properties": {"frontend": SERVICE, "backend": SERVICE},
+                "maxProperties": MAX_SERVICES,
+                "additionalProperties": SERVICE,
             },
             "postgresql": {
                 "type": ["object", "null"],
@@ -62,6 +74,21 @@ CONFIG_VALIDATOR = Draft202012Validator(
         },
     }
 )
+
+
+class ProjectJSONDecoder(json.JSONDecoder):
+    def __init__(self, **kwargs):
+        super().__init__(object_pairs_hook=self.unique_keys, **kwargs)
+
+    @staticmethod
+    def unique_keys(pairs):
+        # После обычного разбора JSON повтор имени сервиса уже не обнаружить.
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise json.JSONDecodeError(
+                "В JSON повторяется имя сервиса или поля.", "", 0
+            )
+        return obj
 
 
 def normalize_subdomain(value):
@@ -132,6 +159,22 @@ def validate_encrypted_password(value):
         raise ValidationError("Пароль PostgreSQL должен быть в формате Sealed Secrets.")
 
 
+def route_prefix(path):
+    if not ROUTE_PATH.fullmatch(path) or "//" in path:
+        raise ValidationError(
+            "Укажите путь от / без пустых сегментов, запроса и фрагмента."
+        )
+    # Сравниваем префиксы как в Engine, но сохраняем исходный путь.
+    decoded = unquote_to_bytes(path)
+    if (
+        decoded.count(b"/") != path.count("/")
+        or any(part in (b".", b"..") for part in decoded.split(b"/"))
+        or re.search(rb"[\\\x00-\x1f\x7f]", decoded)
+    ):
+        raise ValidationError("Недопустимый сегмент или кодирование пути маршрута.")
+    return decoded.removesuffix(b"/")
+
+
 def validate_config(value, *, encrypted=True):
     error = next(CONFIG_VALIDATOR.iter_errors(value), None)
     if error:
@@ -141,7 +184,17 @@ def validate_config(value, *, encrypted=True):
             code="invalid_config",
             params={"path": path},
         )
-    for service in value["services"].values():
+    postgres = (value.get("postgresql") or {}).get("enabled")
+    prefixes = set()
+    for name, service in value["services"].items():
+        if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name):
+            raise ValidationError(
+                "Укажите имя сервиса длиной до 63 символов. "
+                "Допустимы строчные латинские буквы, цифры и дефисы. "
+                "Начните с буквы и завершите буквой или цифрой."
+            )
+        if name in RESERVED_SERVICES:
+            raise ValidationError(f"Имя сервиса {name} зарезервировано.")
         dockerfile = service["dockerfile"]
         context = service.get("context")
         if not is_repository_path(dockerfile) or normpath(dockerfile) == ".":
@@ -150,6 +203,26 @@ def validate_config(value, *, encrypted=True):
             raise ValidationError("Укажите относительный путь к контексту сборки.")
         if isinstance(service.get("port"), float):
             raise ValidationError("Порт должен быть целым числом.")
+        if service.get("database_access") and not postgres:
+            raise ValidationError(
+                f"Для доступа сервиса {name} к БД включите PostgreSQL."
+            )
+        routes = service.get("routes", [])
+        if routes and service.get("port") is None:
+            raise ValidationError(
+                f"Для публичных маршрутов сервиса {name} укажите порт."
+            )
+        if len(prefixes) + len(routes) > MAX_ROUTES:
+            raise ValidationError(
+                f"В проекте допустимо не более {MAX_ROUTES} маршрутов."
+            )
+        for path in routes:
+            prefix = route_prefix(path)
+            if prefix in prefixes:
+                raise ValidationError(
+                    "Публичные маршруты проекта не должны повторяться."
+                )
+            prefixes.add(prefix)
 
     env = value.get("env") or {}
     secrets = value.get("secrets") or {}
@@ -160,7 +233,7 @@ def validate_config(value, *, encrypted=True):
         )
     if "DB_PASSWORD" in env:
         raise ValidationError("Переменная DB_PASSWORD доступна только через secrets.")
-    if (value.get("postgresql") or {}).get("enabled"):
+    if postgres:
         reserved = POSTGRESQL_VARIABLES & (env.keys() | secrets.keys())
         if reserved:
             raise ValidationError(

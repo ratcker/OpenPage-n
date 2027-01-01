@@ -8,6 +8,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
+from core.logging import JsonFormatter
 from projects.engine_api import EngineAPIError, EngineRegistrationError
 from projects.models import Project
 from projects.sealing import SecretEncryptionError
@@ -20,6 +21,8 @@ PROJECT_FIELDS = {
     "repo_url",
     "subdomain",
     "domain",
+    "services",
+    "postgresql_enabled",
     "registration_status",
     "deletion_status",
     "build_status",
@@ -134,6 +137,8 @@ class ProjectAPITests(APITestCase):
                     "repo_url": self.data["repo_url"],
                     "subdomain": "пример",
                     "domain": "xn--e1afmkfd.xn--e1afmkfd.xn--p1ai",
+                    "services": project.services,
+                    "postgresql_enabled": False,
                     "registration_status": "pending",
                     "deletion_status": "active",
                     "build_status": "succeeded",
@@ -165,16 +170,26 @@ class ProjectAPITests(APITestCase):
     def test_post_uses_registration_service_and_keeps_secrets_out_of_response(
         self, seal, send, get_state
     ):
-        response = self.post(
-            owner=self.other.pk,
-            enabled=False,
-            config={
-                **self.data["config"],
-                "postgresql": {"enabled": True},
-                "env": {"APP_MODE": "demo"},
-                "secrets": {"API_TOKEN": "open-value"},
+        services = {
+            "api": {
+                "dockerfile": "http/Dockerfile",
+                "context": ".",
+                "port": 8000,
+                "routes": ["/api", "/auth"],
             },
-        )
+            "queue-worker": {"dockerfile": "jobs/Dockerfile", "database_access": True},
+        }
+        with self.assertLogs("projects.services", level="INFO") as logs:
+            response = self.post(
+                owner=self.other.pk,
+                enabled=False,
+                config={
+                    "services": services,
+                    "postgresql": {"enabled": True},
+                    "env": {"APP_MODE": "demo"},
+                    "secrets": {"API_TOKEN": "open-value"},
+                },
+            )
         self.assertEqual(response.status_code, 201)
         project = Project.objects.get()
         self.assertEqual(project.owner, self.owner)
@@ -192,6 +207,54 @@ class ProjectAPITests(APITestCase):
         )
         send.assert_called_once()
         get_state.assert_called_once_with(project.pk)
+        body = send.call_args.args[1]
+        self.assertEqual(json.loads(body)["config"]["services"], services)
+        self.assertNotIn(POSTGRESQL_CIPHERTEXT, body.decode())
+        self.assertTrue(response.json()["postgresql_enabled"])
+        self.assertEqual(
+            response.json()["services"],
+            {
+                "api": {
+                    **services["api"],
+                    "database_access": False,
+                    "id": project.services["api"]["id"],
+                },
+                "queue-worker": {
+                    **services["queue-worker"],
+                    "context": "jobs",
+                    "routes": [],
+                    "port": None,
+                    "id": project.services["queue-worker"]["id"],
+                },
+            },
+        )
+        self.assertEqual(self.client.get(self.url).json(), [response.json()])
+        (event,) = logs.records
+        log = JsonFormatter().format(event)
+        self.assertEqual(json.loads(log)["service_names"], ["api", "queue-worker"])
+        for value in (
+            "open-value",
+            "API_TOKEN",
+            "APP_MODE",
+            RUNTIME_CIPHERTEXT,
+            POSTGRESQL_CIPHERTEXT,
+        ):
+            self.assertNotIn(value, response.content.decode())
+            self.assertNotIn(value, log)
+
+    @patch("projects.services.send_registration")
+    def test_post_rejects_duplicate_service_keys_before_json_can_overwrite_them(
+        self, send
+    ):
+        duplicate = json.dumps(self.data).replace(
+            '"frontend":', '"frontend":{"dockerfile":"Other"},"frontend":'
+        )
+        for body in (duplicate, "{"):
+            response = self.client.post(self.url, body, content_type="application/json")
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("detail", response.json())
+        send.assert_not_called()
+        self.assertFalse(Project.objects.exists())
 
     @patch("projects.services.send_registration")
     def test_post_returns_validation_errors_from_the_existing_service(self, send):
@@ -305,6 +368,7 @@ class ProjectAPITests(APITestCase):
         project = Project.objects.get()
         self.assertEqual(data["project"]["id"], str(project.pk))
         self.assertEqual(data["project"]["registration_status"], "failed")
+        self.assertEqual(data["project"]["services"], project.services)
         self.assertIsNone(data["project"]["build_status"])
         self.assertEqual(set(data["project"]), PROJECT_FIELDS)
         get_state.assert_not_called()
@@ -374,13 +438,28 @@ class ProjectSchemaTests(SimpleTestCase):
         config = write["properties"]["config"]
         self.assertTrue(config["writeOnly"])
         self.assertEqual(config["required"], ["services"])
+        services = config["properties"]["services"]
+        self.assertEqual(services["minProperties"], 1)
+        self.assertEqual(services["maxProperties"], 2)
+        service = services["additionalProperties"]
+        self.assertEqual(service["required"], ["dockerfile"])
+        self.assertFalse(service["additionalProperties"])
         self.assertEqual(
-            set(config["properties"]["services"]["properties"]), {"frontend", "backend"}
+            set(service["properties"]),
+            {"dockerfile", "context", "port", "routes", "database_access"},
         )
+        self.assertTrue(service["properties"]["port"]["nullable"])
+        self.assertEqual(service["properties"]["routes"]["maxItems"], 16)
         self.assertEqual(
             config["properties"]["secrets"]["additionalProperties"], {"type": "string"}
         )
-        self.assertEqual(set(components["Project"]["properties"]), PROJECT_FIELDS)
+        project = components["Project"]["properties"]
+        self.assertEqual(set(project), PROJECT_FIELDS)
+        self.assertTrue(project["services"]["readOnly"])
+        self.assertEqual(
+            set(components["ProjectService"]["properties"]),
+            set(service["properties"]) | {"id"},
+        )
         self.assertEqual(
             components["DeletionStatusEnum"]["enum"], ["active", "deleting", "deleted"]
         )

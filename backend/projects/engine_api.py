@@ -145,17 +145,21 @@ def _request(method, path, statuses, body=None):
     return http_status, result
 
 
+@sensitive_variables("body", "result", "config")
 def send_registration(project, body):
     try:
         _, result = _request("POST", "/internal/v1/projects", (200, 201), body)
     except EngineAPIError as error:
         raise EngineRegistrationError(str(error)) from None
     revision = result.get("config_revision")
+    config = result.get("config")
     if (
         type(revision) is not int
         or not 1 <= revision <= 2_147_483_647
         or result.get("id") != str(project.pk)
         or result.get("repo_url") != project.repo_url
+        or not isinstance(config, dict)
+        or config.get("services") != project.services
     ):
         raise EngineRegistrationError(
             "Engine API вернул некорректный ответ регистрации."

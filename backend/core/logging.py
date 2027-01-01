@@ -14,6 +14,7 @@ FIELDS = (
     "duration_ms",
     "user_id",
     "project_id",
+    "service_names",
     "book_id",
     "article_id",
     "image_id",

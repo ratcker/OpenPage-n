@@ -22,7 +22,7 @@ class ProjectBuildTests(APITestCase):
             owner=self.owner,
             subdomain="build",
             repo_url="https://example.org/repo",
-            config={},
+            config={"services": {"queue-worker": {"dockerfile": "Dockerfile"}}},
             registration_status="registered",
         )
         self.url = reverse("project_builds", args=[self.project.pk])
@@ -66,6 +66,23 @@ class ProjectBuildTests(APITestCase):
         self.assertEqual(event.msg, "project.build_queued")
         self.assertEqual(event.project_id, self.project.pk)
         self.assertNotIn("private-response", logs.output[0])
+
+    @patch("projects.engine_api._request")
+    def test_history_preserves_service_failure(self, call):
+        build = {
+            "status": "failed",
+            "failed_service": "queue-worker",
+            "diagnostics": {
+                "queue-worker": [{"stage": "build", "reason": "Failed", "exit_code": 1}]
+            },
+        }
+        call.return_value = (
+            200,
+            {"id": str(self.project.pk), "builds": [build], **self.body},
+        )
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["builds"], [build])
 
     @patch("projects.engine_api._request")
     def test_history_and_revision_check(self, call):

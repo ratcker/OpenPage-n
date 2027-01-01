@@ -1,3 +1,4 @@
+import codecs
 import json
 import logging
 from functools import wraps
@@ -15,10 +16,11 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import ParseError, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.utils import json as drf_json
 from rest_framework.views import APIView
 
 from accounts.serializers import DetailResponseSerializer
@@ -47,7 +49,7 @@ from .services import (
     register_project,
     sync_project,
 )
-from .validators import SOURCE_SHA
+from .validators import SOURCE_SHA, ProjectJSONDecoder
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +74,23 @@ def _registration_failed(code, detail, project=None):
     )
 
 
+class ProjectJSONParser(JSONParser):
+    def parse(self, stream, media_type=None, parser_context=None):
+        encoding = (parser_context or {}).get("encoding", settings.DEFAULT_CHARSET)
+        try:
+            return drf_json.load(
+                codecs.getreader(encoding)(stream), cls=ProjectJSONDecoder
+            )
+        except (ValueError, RecursionError):
+            raise ParseError(
+                "Проверьте синтаксис JSON и уникальность имён сервисов и полей."
+            ) from None
+
+
 @extend_schema(tags=["Проекты"])
 class ProjectListView(APIView):
     permission_classes = (IsAuthenticated,)
-    parser_classes = (JSONParser,)
+    parser_classes = (ProjectJSONParser,)
 
     @extend_schema(
         operation_id="projects_list",
