@@ -69,7 +69,7 @@ func TestCLI(t *testing.T) {
 	namespaceFile := "00_namespace_v1_" + namespace + ".yaml"
 	policy := "networkpolicy_networking.k8s.io_v1_" + namespace + "_"
 	frontend := "deployment_apps_v1_" + namespace + "_frontend-8335043597c8.yaml"
-	frontendService := "service_v1_" + namespace + "_frontend-8335043597c8.yaml"
+	frontendService := "service_v1_" + namespace + "_frontend.yaml"
 	first := readManifestFiles(t, outputDir)
 	for _, name := range []string{
 		frontend,
@@ -79,7 +79,7 @@ func TestCLI(t *testing.T) {
 		policy + "gateway-frontend.yaml",
 		policy + "gateway-backend.yaml",
 		"deployment_apps_v1_" + namespace + "_backend-2d5a602407eb.yaml",
-		"service_v1_" + namespace + "_backend-2d5a602407eb.yaml",
+		"service_v1_" + namespace + "_backend.yaml",
 		"httproute_gateway.networking.k8s.io_v1_" + namespace + "_" + namespace + ".yaml",
 	} {
 		if _, exists := first[name]; !exists {

@@ -15,7 +15,7 @@ import (
 )
 
 type cleanupWorker interface {
-	runStep(context.Context, string, string) (bool, error)
+	runStep(context.Context, projectDeletion, string) (bool, error)
 }
 
 type projectCleaner struct {
@@ -28,7 +28,8 @@ type projectCleaner struct {
 	apiTimeout time.Duration
 }
 
-func (c projectCleaner) runStep(ctx context.Context, id, step string) (bool, error) {
+func (c projectCleaner) runStep(ctx context.Context, d projectDeletion, step string) (bool, error) {
+	id := d.ID
 	if !validate.UUID(id) {
 		return false, errors.New("некорректный UUID проекта")
 	}
@@ -47,7 +48,7 @@ func (c projectCleaner) runStep(ctx context.Context, id, step string) (bool, err
 	case "namespace":
 		return c.cluster.cleanNamespace(ctx, id)
 	case "ghcr":
-		err := c.ghcr.deletePackages(ctx, id)
+		err := c.ghcr.deletePackages(ctx, id, d.Services)
 		return err == nil, err
 	default:
 		return false, errors.New("неизвестный шаг очистки")
@@ -77,7 +78,7 @@ func (s scheduler) reconcileDeletions(ctx context.Context) (err error) {
 				logger.Warn("Не удалось удалить локальный список томов", "event", "cleanup.state_failed", "error", logging.Cause(err))
 			}
 		}
-		done, err := s.cleanup.runStep(logging.WithProjectLogger(ctx, logger), d.ID, step)
+		done, err := s.cleanup.runStep(logging.WithProjectLogger(ctx, logger), d, step)
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("Не удалось очистить ресурсы проекта, повторим позже", "event", "cleanup.retry", "error", logging.Cause(err))

@@ -212,7 +212,7 @@ func TestLocalDelivery(t *testing.T) {
 		t.Error("expected stale workloads to be removed and PVC retained")
 	}
 	for i := 0; i < 2; i++ {
-		if ok, err := cluster.runStep(ctx, d.ProjectID, "namespace"); err != nil || ok != (i == 1) {
+		if ok, err := cluster.runStep(ctx, projectDeletion{ID: d.ProjectID}, "namespace"); err != nil || ok != (i == 1) {
 			t.Fatalf("namespace cleanup %d: %v, %v", i, ok, err)
 		}
 	}

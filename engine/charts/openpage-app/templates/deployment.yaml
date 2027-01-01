@@ -2,8 +2,10 @@
 {{- $identity := dict "projectID" $.Values.project.id "service" $name }}
 {{- $env := $service.env | default dict }}
 {{- $secretEnv := $service.secretEnv | default dict }}
-{{- $postgresBackend := and (eq $name "backend") $.Values.postgresql }}
-{{- if $postgresBackend }}
+{{- if $service.databaseAccess }}
+  {{- if not $.Values.postgresql }}
+    {{- fail "для доступа к БД требуется PostgreSQL" }}
+  {{- end }}
   {{- if or (hasKey $env "DATABASE_URL") (hasKey $secretEnv "DATABASE_URL") }}
     {{- fail "Переменная DATABASE_URL зарезервирована для PostgreSQL" }}
   {{- end }}
@@ -14,6 +16,15 @@
   {{- end }}
   {{- if not (hasKey $secretEnv "DB_PASSWORD") }}
     {{- fail "для DATABASE_URL требуется DB_PASSWORD в secretEnv" }}
+  {{- end }}
+  {{- if not (deepEqual $secretEnv.DB_PASSWORD $.Values.postgresql.passwordSecretKeyRef) }}
+    {{- fail "DB_PASSWORD должен ссылаться на пароль PostgreSQL проекта" }}
+  {{- end }}
+{{- else if $.Values.postgresql }}
+  {{- range $ref := $secretEnv }}
+    {{- if deepEqual $ref $.Values.postgresql.passwordSecretKeyRef }}
+      {{- fail "сервису без доступа к БД нельзя передавать пароль PostgreSQL" }}
+    {{- end }}
   {{- end }}
 {{- end }}
 ---
@@ -44,6 +55,7 @@ spec:
         openpage/config-revision: {{ $.Values.project.configRevision | quote }}
     spec:
       automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -79,7 +91,7 @@ spec:
                 secretKeyRef:
                   {{- include "openpage-app.secretKeyRef" (dict "secrets" $.Values.sealedSecrets "ref" $ref) | nindent 18 }}
             {{- end }}
-            {{- if $postgresBackend }}
+            {{- if $service.databaseAccess }}
             - name: DATABASE_URL
               value: "postgresql://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)"
             {{- end }}

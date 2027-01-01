@@ -94,3 +94,26 @@ func TestEngineClientDoesNotClaimOnError(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildDoesNotUseRuntimeSettings(t *testing.T) {
+	b := sampleBuild()
+	if err := json.Unmarshal([]byte(`{"config_snapshot":{
+		"services":{"frontend":{"dockerfile":"web/Dockerfile","context":"web","database_access":true}},
+		"postgresql":{"enabled":true},"env":{"LOG_LEVEL":"runtime-only"},"secrets":{"TOKEN":"sealed-only"}
+	}}`), &b); err != nil {
+		t.Fatal(err)
+	}
+	pipeline := pipelineRun(&b, "frontend")
+	b.localRegistry = "registry:5000"
+	for _, run := range []any{pipeline, localBuildPod(&b, "frontend")} {
+		data, err := json.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range []string{"runtime-only", "sealed-only", "db-credentials", "DB_PASSWORD", "DATABASE_URL", "database_access"} {
+			if strings.Contains(string(data), marker) {
+				t.Fatalf("в задание сборки попали настройки запуска: %s", marker)
+			}
+		}
+	}
+}

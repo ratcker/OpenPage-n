@@ -12,6 +12,8 @@
 !internal/apiclient/*.go
 !internal/validate/
 !internal/validate/*.go
+!internal/services/
+!internal/services/*.go
 !engine-api/
 !engine-api/*.go
 !engine-api/internal/

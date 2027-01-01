@@ -5,7 +5,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "openpage-app.serviceName" $identity | quote }}
+  name: {{ $name | quote }}
   namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "openpage-app.selectorLabels" $identity | nindent 4 }}

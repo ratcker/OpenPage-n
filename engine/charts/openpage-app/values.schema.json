@@ -39,6 +39,7 @@
       "type": "object",
       "description": "All application services in the release, keyed by stable service name.",
       "minProperties": 1,
+      "maxProperties": 2,
       "propertyNames": {"$ref": "#/definitions/serviceName"},
       "additionalProperties": {"$ref": "#/definitions/service"}
     },
@@ -109,7 +110,8 @@
     "serviceName": {
       "type": "string",
       "maxLength": 63,
-      "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"
+      "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$",
+      "not": {"enum": ["postgresql", "kubernetes", "localhost"]}
     },
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "quantity": {
@@ -185,6 +187,7 @@
       "additionalProperties": false,
       "properties": {
         "image": {"$ref": "#/definitions/image"},
+        "databaseAccess": {"type": "boolean"},
         "replicas": {
           "type": "integer",
           "description": "Desired replica count. Zero suspends the service while retaining its configuration.",

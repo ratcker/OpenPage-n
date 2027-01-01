@@ -194,6 +194,7 @@ func TestDjangoDeferralAndNextProject(t *testing.T) {
 		t.Run(fmt.Sprintf("unavailable=%t", unavailable), func(t *testing.T) {
 			one, two := sampleDelivery(t), sampleDelivery(t)
 			two.ID, two.ProjectID = "103338e4-381c-4f0e-9bc2-3b5cb8037003", "eeb3f452-c6d7-4631-a9f4-fe4b1d4438b6"
+			setServiceIDs(two)
 			a := &testAPIs{queue: []delivery{one, two}, auth: func(w http.ResponseWriter, d delivery) {
 				if d.ID == one.ID && d.Attempts == 1 {
 					if unavailable {
@@ -352,6 +353,7 @@ func TestStaleMismatchReleasesNextProject(t *testing.T) {
 			d, other := sampleDelivery(t), sampleDelivery(t)
 			d.Status, d.Attempts, d.AttemptID, d.IsCurrent = "publishing", 1, "843ecbb6-5aef-4b3a-9a73-04907be5b2d9", false
 			other.ID, other.ProjectID = "103338e4-381c-4f0e-9bc2-3b5cb8037003", "eeb3f452-c6d7-4631-a9f4-fe4b1d4438b6"
+			setServiceIDs(other)
 			a := &testAPIs{queue: []delivery{d, other}}
 			g := &fakeGitOps{checkErr: errors.New("remote timeout")}
 			s := newTestScheduler(t, a, g)

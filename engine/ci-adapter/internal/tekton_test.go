@@ -167,3 +167,23 @@ func TestImageResult(t *testing.T) {
 		})
 	}
 }
+
+func TestLongServiceNames(t *testing.T) {
+	b := sampleBuild()
+	prefix := strings.Repeat("a", 62)
+	b.Config.Services = map[string]serviceConfig{
+		prefix + "b": {Dockerfile: "Dockerfile", Context: "."},
+		prefix + "c": {Dockerfile: "worker/Dockerfile", Context: "worker"},
+	}
+	for service := range b.Config.Services {
+		run := pipelineRun(&b, service)
+		if len(run.GetName()) > 63 || run.GetLabels()["openpage.rf/service"] != service ||
+			run.GetName() != localBuildPod(&b, service).GetName() {
+			t.Fatalf("некорректное имя запуска для %s", service)
+		}
+		b.PipelineRuns[service] = run.GetName()
+	}
+	if err := b.validate(); err != nil || b.PipelineRuns[prefix+"b"] == b.PipelineRuns[prefix+"c"] {
+		t.Fatalf("не удалось восстановить разные запуски сборки: %v", err)
+	}
+}

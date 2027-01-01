@@ -20,8 +20,8 @@ const (
 
 type stepFunc func(context.Context, string, string) (bool, error)
 
-func (f stepFunc) runStep(ctx context.Context, id, step string) (bool, error) {
-	return f(ctx, id, step)
+func (f stepFunc) runStep(ctx context.Context, d projectDeletion, step string) (bool, error) {
+	return f(ctx, d.ID, step)
 }
 
 func TestCleanupContinuesOtherProjectsAndResumesFromEngine(t *testing.T) {
@@ -39,9 +39,9 @@ func TestCleanupContinuesOtherProjectsAndResumesFromEngine(t *testing.T) {
 		}
 		switch {
 		case r.Method == "GET" && r.URL.Path == deletionsPath:
-			items := []projectDeletion{{cleanupID, "deleting", true, []string{"gitops", "argocd"}}}
+			items := []projectDeletion{{cleanupID, "deleting", true, []string{"gitops", "argocd"}, []string{"worker"}}}
 			if len(steps) < len(cleanupSteps) {
-				items = append(items, projectDeletion{secondID, "deleting", true, steps})
+				items = append(items, projectDeletion{secondID, "deleting", true, steps, []string{"api"}})
 			}
 			_ = json.NewEncoder(w).Encode(items)
 		case r.Method == "PATCH" && r.URL.Path == deletionsPath+"/"+secondID:
@@ -60,7 +60,7 @@ func TestCleanupContinuesOtherProjectsAndResumesFromEngine(t *testing.T) {
 			if len(steps) == 4 {
 				status, ready = "deleted", false
 			}
-			_ = json.NewEncoder(w).Encode(projectDeletion{secondID, status, ready, steps})
+			_ = json.NewEncoder(w).Encode(projectDeletion{secondID, status, ready, steps, []string{"api"}})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(400)
@@ -125,10 +125,11 @@ func TestReconcileAfterCleanupRetriesWithEmptyEngineQueue(t *testing.T) {
 
 func TestCleanupValidatesEngineProgress(t *testing.T) {
 	for _, response := range []string{
-		`null`, `[{"id":"invalid","status":"deleting","ready":true,"completed_steps":[]}]`,
-		fmt.Sprintf(`[{"id":%q,"status":"deleting","ready":false,"completed_steps":[]}]`, cleanupID),
-		fmt.Sprintf(`[{"id":%q,"status":"deleting","ready":true,"completed_steps":["argocd"]}]`, cleanupID),
-		fmt.Sprintf(`[{"id":%q,"status":"deleted","ready":false,"completed_steps":["gitops","argocd","namespace","ghcr"]}]`, cleanupID),
+		`null`, `[{"id":"invalid","status":"deleting","ready":true,"services":["api"],"completed_steps":[]}]`,
+		fmt.Sprintf(`[{"id":%q,"status":"deleting","ready":false,"services":["api"],"completed_steps":[]}]`, cleanupID),
+		fmt.Sprintf(`[{"id":%q,"status":"deleting","ready":true,"services":["api"],"completed_steps":["argocd"]}]`, cleanupID),
+		fmt.Sprintf(`[{"id":%q,"status":"deleted","ready":false,"services":["api"],"completed_steps":["gitops","argocd","namespace","ghcr"]}]`, cleanupID),
+		fmt.Sprintf(`[{"id":%q,"status":"deleting","ready":true,"completed_steps":[]}]`, cleanupID),
 	} {
 		t.Run(response, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -148,7 +149,7 @@ func TestPublicationPollRunsWhileCleanupIsBusy(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case deletionsPath:
-			_ = json.NewEncoder(w).Encode([]projectDeletion{{cleanupID, "deleting", true, []string{}}})
+			_ = json.NewEncoder(w).Encode([]projectDeletion{{cleanupID, "deleting", true, []string{}, []string{"api"}}})
 		case deliveriesPath:
 			_, _ = fmt.Fprint(w, "[]")
 			select {

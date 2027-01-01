@@ -16,7 +16,7 @@ import (
 const (
 	buildsPath = "/internal/v1/ci/builds"
 	claimPath  = buildsPath + "/claim"
-	bothConfig = `{"hostname":"demo.example.org","services":{"frontend":{"dockerfile":"web/Dockerfile"},"backend":{"dockerfile":"Dockerfile"}}}`
+	bothConfig = `{"hostname":"demo.example.org","services":{"frontend":{"dockerfile":"web/Dockerfile","port":80,"routes":["/"]},"backend":{"dockerfile":"Dockerfile","port":8000,"routes":["/api"]}}}`
 	frontImage = "ghcr.io/example/frontend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	backImage  = "ghcr.io/example/backend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
@@ -27,9 +27,12 @@ type configResponse struct {
 	Config         struct {
 		Hostname string `json:"hostname"`
 		Services map[string]struct {
-			Dockerfile string `json:"dockerfile"`
-			Context    string `json:"context"`
-			Port       int    `json:"port"`
+			ID             string   `json:"id"`
+			Routes         []string `json:"routes"`
+			DatabaseAccess bool     `json:"database_access"`
+			Dockerfile     string   `json:"dockerfile"`
+			Context        string   `json:"context"`
+			Port           int      `json:"port"`
 		} `json:"services"`
 		Secrets map[string]string `json:"secrets"`
 	} `json:"config"`
@@ -60,7 +63,25 @@ func TestConfigAndCIValidation(t *testing.T) {
 		`null`,
 		`{"hostname":"домен.example.org","services":{"frontend":{"dockerfile":"Dockerfile"}}}`,
 		`{"hostname":"demo.example.org","services":{}}`,
-		strings.Replace(basicConfig, "frontend", "worker", 1),
+		strings.Replace(basicConfig, "frontend", "Worker", 1),
+		strings.Replace(basicConfig, "frontend", "postgresql", 1),
+		strings.Replace(basicConfig, "frontend", "localhost", 1),
+		strings.Replace(basicConfig, "frontend", "kubernetes", 1),
+		strings.Replace(basicConfig, "frontend", "1api", 1),
+		strings.Replace(basicConfig, "frontend", "api-", 1),
+		strings.Replace(basicConfig, "frontend", strings.Repeat("a", 64), 1),
+		strings.Replace(bothConfig, "frontend", "backend", 1),
+		strings.Replace(bothConfig, `"frontend":`, `"bot":{"dockerfile":"Dockerfile"},"frontend":`, 1),
+		strings.Replace(bothConfig, `"/"`, `"/api/"`, 1),
+		strings.Replace(bothConfig, `"/api"`, `"/api","/api"`, 1),
+		strings.Replace(bothConfig, `"/api"`, `"/api/.."`, 1),
+		strings.Replace(bothConfig, `"/api"`, `"/api?x"`, 1),
+		strings.Replace(basicConfig, `"web/Dockerfile"`, `"Dockerfile","routes":["/"]`, 1),
+		strings.Replace(basicConfig, `"web/Dockerfile"`, `"Dockerfile","database_access":true`, 1),
+		strings.Replace(basicConfig, `"web/Dockerfile"`, `"Dockerfile","id":"custom"`, 1),
+		strings.Replace(basicConfig, `"web/Dockerfile"`, `"Dockerfile","port":65536`, 1),
+		strings.TrimSuffix(basicConfig, "}") + `,"postgresql":{"enabled":true},"env":{"DATABASE_URL":"override"}}`,
+		strings.TrimSuffix(basicConfig, "}") + `,"env":{"DB_PASSWORD":"plaintext"}}`,
 		strings.Replace(basicConfig, "web/Dockerfile", "../Dockerfile", 1),
 		strings.Replace(basicConfig, `"web/Dockerfile"`, `"Dockerfile","context":"web/../../outside"`, 1),
 		strings.Replace(basicConfig, `"web/Dockerfile"`, `"Dockerfile","port":0`, 1),
@@ -114,7 +135,9 @@ func TestProjectConfigRevisions(t *testing.T) {
 	expectStatus(t, request(h, "POST", createPath, platformTestToken, body), 200)
 	expectStatus(t, putConfig(h, projectID, 1, strings.Replace(config, "Demo.Example.org", "other.example.org", 1)), 409)
 	expectStatus(t, putConfig(h, projectID, 1, config), 200)
-	expectStatus(t, putConfig(h, projectID, 1, basicConfig), 200)
+	expectStatus(t, putConfig(h, projectID, 1, strings.Replace(config, "frontend", "bot", 1)), 409)
+	expectStatus(t, putConfig(h, projectID, 1, basicConfig), 409)
+	expectStatus(t, putConfig(h, projectID, 1, bothConfig), 200)
 	expectStatus(t, putConfig(h, projectID, 1, bothConfig), 409)
 	expectStatus(t, putConfig(h, disabledID, 0, basicConfig), 404)
 	assertBuildCounts(t, db, map[string]int{})
@@ -419,5 +442,78 @@ func assertBuildCounts(t *testing.T, db *sql.DB, want map[string]int) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("build counts %v, want %v", got, want)
+	}
+}
+
+func TestCustomServicesReleaseAndFailedUpdate(t *testing.T) {
+	db, _ := testDB(t)
+	h := testHandler(db)
+	const config = `{"hostname":"demo.example.org","postgresql":{"enabled":true},"services":{
+		"api":{"dockerfile":"http/Dockerfile","port":8000,"routes":["/api","/auth"]},
+		"queue-worker":{"dockerfile":"jobs/Dockerfile","context":".","port":null,"database_access":true}
+	}}`
+	body := fmt.Sprintf(`{"id":%q,"repo_url":%q,"config":%s}`, projectID, repoURL, config)
+	create := request(h, "POST", createPath, platformTestToken, body)
+	expectStatus(t, create, 201)
+	var result configResponse
+	if err := json.Unmarshal(create.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	api, worker := result.Config.Services["api"], result.Config.Services["queue-worker"]
+	if api.ID == "" || worker.ID == "" || api.ID == worker.ID || api.Port != 8000 || api.Context != "http" ||
+		!reflect.DeepEqual(api.Routes, []string{"/api", "/auth"}) || api.DatabaseAccess ||
+		worker.Context != "." || worker.Port != 0 || !worker.DatabaseAccess || len(worker.Routes) != 0 {
+		t.Fatal("неверная конфигурация сервисов после регистрации")
+	}
+	expectStatus(t, request(h, "POST", createPath, platformTestToken, body), 200)
+	update := putConfig(h, projectID, 1, strings.Replace(config, "8000", "8001", 1))
+	expectStatus(t, update, 200)
+	var updated configResponse
+	if err := json.Unmarshal(update.Body.Bytes(), &updated); err != nil || updated.ConfigRevision != 2 ||
+		updated.Config.Services["api"].ID != api.ID || updated.Config.Services["queue-worker"].ID != worker.ID {
+		t.Fatal("при смене порта изменились идентификаторы сервисов")
+	}
+	expectStatus(t, postObservation(h, projectID, "", 0, shaA), 200)
+	first := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	expectStatus(t, request(h, "PATCH", buildsPath+"/"+first.ID, ciTestToken, fmt.Sprintf(`{
+		"pipeline_runs":{"api":"api-run","queue-worker":"worker-run"},
+		"image_digests":{"api":%q,"queue-worker":%q},
+		"pipeline_run_cleanup":{"api":true,"queue-worker":true},"status":"succeeded"}`, frontImage, backImage)), 200)
+	d := soleDelivery(t, h)
+	if d.SHA != shaA || d.ConfigRevision != 2 || len(d.ImageDigests) != 2 ||
+		!strings.Contains(string(d.ConfigSnapshot), worker.ID) || !strings.Contains(string(d.ConfigSnapshot), api.ID) {
+		t.Fatal("в доставке потерян снимок общей сборки")
+	}
+	for _, status := range []string{"publishing", "published"} {
+		expectStatus(t, patchDelivery(h, d.ID, attemptPatch(status, 1, firstAttemptID)), 200)
+	}
+
+	expectStatus(t, postObservation(h, projectID, shaA, 1, shaB), 200)
+	second := readClaim(t, request(h, "POST", claimPath, ciTestToken, ""))
+	path := buildsPath + "/" + second.ID
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, fmt.Sprintf(`{
+		"pipeline_runs":{"api":"api-next","queue-worker":"worker-next"},
+		"image_digests":{"api":%q},"pipeline_run_cleanup":{"api":true}}`, frontImage)), 200)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"failed_service":"backend"}`), 400)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"failed_service":"queue-worker",
+		"diagnostics":{"queue-worker":[{"stage":"build","reason":"Error","events":["Invalid Dockerfile"]}]}}`), 200)
+	h = testHandler(db)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"status":"succeeded"}`), 409)
+	expectStatus(t, request(h, "PATCH", path, ciTestToken, `{"pipeline_run_cleanup":{"queue-worker":true},"status":"failed"}`), 200)
+	assertDeliveryCounts(t, db, 1)
+	var published string
+	if err := db.QueryRow("SELECT id FROM deliveries WHERE status='published'").Scan(&published); err != nil || published != d.ID {
+		t.Fatal("ошибка сборки затронула предыдущую публикацию")
+	}
+	history := request(h, "GET", historyPath, platformTestToken, "")
+	expectStatus(t, history, 200)
+	if !strings.Contains(history.Body.String(), `"failed_service":"queue-worker"`) ||
+		!strings.Contains(history.Body.String(), "Invalid Dockerfile") || strings.Contains(history.Body.String(), "config_snapshot") {
+		t.Fatal("в истории отсутствует причина ошибки сервиса или раскрыт снимок сборки")
+	}
+	expectStatus(t, deleteProject(h, projectID), 202)
+	items := listDeletions(t, h)
+	if len(items) != 1 || !reflect.DeepEqual(items[0].Services, []string{"api", "queue-worker"}) {
+		t.Fatal("в заявке на очистку указаны неверные сервисы")
 	}
 }

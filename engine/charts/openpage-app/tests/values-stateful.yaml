@@ -15,6 +15,7 @@ services:
     env:
       API_PATH: /api
   backend:
+    databaseAccess: true
     image: ghcr.io/example/backend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     replicas: 1
     port: 8000

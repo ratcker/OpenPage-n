@@ -14,8 +14,8 @@ import (
 
 func TestGHCRCleanupChecksOwnershipAndConfirmsAbsence(t *testing.T) {
 	var deletes atomic.Int32
-	frontend := cleanupID + "-frontend"
-	backend := cleanupID + "-backend"
+	apiService := cleanupID + "-api"
+	worker := cleanupID + "-worker"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer packages-token" || r.Header.Get("X-GitHub-Api-Version") != "2022-11-28" {
 			t.Error("missing the GitHub Packages authentication or API version")
@@ -27,7 +27,7 @@ func TestGHCRCleanupChecksOwnershipAndConfirmsAbsence(t *testing.T) {
 			}
 			w.Header().Set("X-OAuth-Scopes", "read:packages, delete:packages")
 			_, _ = fmt.Fprint(w, "[]")
-		case ghcrOrgPackages + "/container/" + frontend:
+		case ghcrOrgPackages + "/container/" + apiService:
 			if r.Method == "DELETE" {
 				deletes.Add(1)
 				w.WriteHeader(204)
@@ -37,8 +37,8 @@ func TestGHCRCleanupChecksOwnershipAndConfirmsAbsence(t *testing.T) {
 				w.WriteHeader(404)
 				return
 			}
-			packageMetadata(w, frontend, ghcrOrganization)
-		case ghcrOrgPackages + "/container/" + backend:
+			packageMetadata(w, apiService, ghcrOrganization)
+		case ghcrOrgPackages + "/container/" + worker:
 			if r.Method != "GET" {
 				t.Error("deleted an absent package")
 			}
@@ -52,7 +52,7 @@ func TestGHCRCleanupChecksOwnershipAndConfirmsAbsence(t *testing.T) {
 	api, _ := newAPIClient(server.URL, "packages-token", time.Second)
 	cleaner := ghcrCleaner{api: api}
 	for range 2 {
-		if err := cleaner.deletePackages(context.Background(), cleanupID); err != nil {
+		if err := cleaner.deletePackages(context.Background(), cleanupID, []string{"api", "worker"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -64,7 +64,7 @@ func TestGHCRCleanupChecksOwnershipAndConfirmsAbsence(t *testing.T) {
 func TestGHCRCleanupRejectsMismatchedMetadataAndMissingScope(t *testing.T) {
 	for _, mode := range []string{"wrong-owner", "wrong-name", "missing-scope", "masked-authorization"} {
 		t.Run(mode, func(t *testing.T) {
-			frontend := cleanupID + "-frontend"
+			apiService := cleanupID + "-api"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
 					t.Errorf("delete issued without package ownership: %s %s", r.Method, r.URL.Path)
@@ -84,9 +84,9 @@ func TestGHCRCleanupRejectsMismatchedMetadataAndMissingScope(t *testing.T) {
 				}
 				switch mode {
 				case "wrong-owner":
-					packageMetadata(w, frontend, "other-organization")
+					packageMetadata(w, apiService, "other-organization")
 				case "wrong-name":
-					packageMetadata(w, secondID+"-frontend", ghcrOrganization)
+					packageMetadata(w, secondID+"-api", ghcrOrganization)
 				default:
 					t.Error("package accessed without permission preflight")
 					w.WriteHeader(404)
@@ -94,7 +94,7 @@ func TestGHCRCleanupRejectsMismatchedMetadataAndMissingScope(t *testing.T) {
 			}))
 			defer server.Close()
 			api, _ := newAPIClient(server.URL, "packages-token", time.Second)
-			if err := (ghcrCleaner{api: api}).deletePackages(context.Background(), cleanupID); err == nil {
+			if err := (ghcrCleaner{api: api}).deletePackages(context.Background(), cleanupID, []string{"api", "worker"}); err == nil {
 				t.Fatal("package cleanup should fail closed")
 			}
 		})
@@ -102,7 +102,7 @@ func TestGHCRCleanupRejectsMismatchedMetadataAndMissingScope(t *testing.T) {
 }
 
 func TestGHCRCleanupWaitsForAbsenceAndDoesNotExposeErrorBodies(t *testing.T) {
-	name := cleanupID + "-frontend"
+	name := cleanupID + "-api"
 	var deleted atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -121,7 +121,7 @@ func TestGHCRCleanupWaitsForAbsenceAndDoesNotExposeErrorBodies(t *testing.T) {
 	}))
 	defer server.Close()
 	api, _ := newAPIClient(server.URL, "packages-token", time.Second)
-	err := (ghcrCleaner{api: api}).deletePackages(context.Background(), cleanupID)
+	err := (ghcrCleaner{api: api}).deletePackages(context.Background(), cleanupID, []string{"api", "worker"})
 	if !deleted.Load() || err == nil || !strings.Contains(err.Error(), "HTTP 403") ||
 		strings.Contains(err.Error(), "secret-marker") {
 		t.Fatalf("unexpected result: %v", err)
@@ -132,4 +132,20 @@ func packageMetadata(w http.ResponseWriter, name, owner string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"id": 1, "name": name, "package_type": "container", "owner": map[string]string{"login": owner},
 	})
+}
+
+func TestGHCRCleanupValidatesAllServiceNamesBeforeRequests(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("запрос к реестру до проверки всех имён")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	api, err := newAPIClient(server.URL, "packages-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleaner := ghcrCleaner{api: api}
+	if err := cleaner.deletePackages(context.Background(), cleanupID, []string{"api", "../other"}); err == nil {
+		t.Fatal("принято недопустимое имя для очистки")
+	}
 }

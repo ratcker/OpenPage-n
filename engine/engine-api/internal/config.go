@@ -2,11 +2,13 @@ package engineapi
 
 import (
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/services"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
@@ -26,12 +28,15 @@ type projectConfig struct {
 }
 
 type serviceConfig struct {
-	Dockerfile string `json:"dockerfile"`
-	Context    string `json:"context"`
-	Port       *int   `json:"port"`
+	ID             string   `json:"id"`
+	Routes         []string `json:"routes"`
+	DatabaseAccess bool     `json:"database_access"`
+	Dockerfile     string   `json:"dockerfile"`
+	Context        string   `json:"context"`
+	Port           *int     `json:"port"`
 }
 
-func normalizeConfig(c *projectConfig) error {
+func normalizeConfig(projectID string, c *projectConfig) error {
 	if c == nil {
 		return errors.New("укажите поле config")
 	}
@@ -39,21 +44,26 @@ func normalizeConfig(c *projectConfig) error {
 		return errors.New("укажите в config.hostname DNS-имя хоста из символов ASCII")
 	}
 	c.Hostname = strings.ToLower(c.Hostname)
-	if len(c.Services) == 0 {
-		return errors.New("в config.services укажите frontend или backend")
+	if len(c.Services) == 0 || len(c.Services) > services.MaxCount {
+		return fmt.Errorf("в config.services укажите от 1 до %d сервисов", services.MaxCount)
 	}
-	for name, service := range c.Services {
-		if err := service.normalize(name); err != nil {
-			return err
+	paths := services.RouteSet{}
+	for _, name := range services.Names(c.Services) {
+		service := c.Services[name]
+		if !services.ValidName(name) {
+			return errors.New("укажите незарезервированное имя сервиса до 63 символов из строчных латинских букв, цифр и дефисов с буквой в начале и без дефиса в конце")
+		}
+		if err := service.normalize(projectID, name, paths, c.PostgreSQL.Enabled); err != nil {
+			return fmt.Errorf("сервис %s: %w", name, err)
 		}
 		c.Services[name] = service
+	}
+	if err := services.CheckEnvironment(c.Env, c.Secrets, c.PostgreSQL.Enabled); err != nil {
+		return err
 	}
 	for name, value := range c.Env {
 		if !envName.MatchString(name) || value == nil || strings.ContainsRune(*value, 0) {
 			return errors.New("в config.env указана некорректная переменная")
-		}
-		if _, exists := c.Secrets[name]; exists {
-			return errors.New("имена переменных в config.env и config.secrets не должны совпадать")
 		}
 	}
 	for name, value := range c.Secrets {
@@ -70,15 +80,14 @@ func normalizeConfig(c *projectConfig) error {
 	return nil
 }
 
-func (s *serviceConfig) normalize(name string) error {
-	var defaultPort int
-	switch name {
-	case "frontend":
-		defaultPort = 80
-	case "backend":
-		defaultPort = 8000
-	default:
-		return errors.New("в config.services допустимы только frontend и backend")
+func (s *serviceConfig) normalize(projectID, name string, paths services.RouteSet, postgres bool) error {
+	id := services.ID(projectID, name)
+	if s.ID != "" && s.ID != id {
+		return errors.New("идентификатор сервиса не соответствует проекту и имени")
+	}
+	s.ID = id
+	if s.DatabaseAccess && !postgres {
+		return errors.New("для доступа к БД включите PostgreSQL в проекте")
 	}
 	dockerfile := path.Clean(s.Dockerfile)
 	if !repositoryPath(s.Dockerfile) || dockerfile == "." {
@@ -91,10 +100,16 @@ func (s *serviceConfig) normalize(name string) error {
 		return errors.New("укажите в context относительный путь к каталогу внутри репозитория")
 	}
 	s.Context = path.Clean(s.Context)
-	if s.Port == nil {
-		s.Port = &defaultPort
-	} else if *s.Port < 1 || *s.Port > 65535 {
-		return errors.New("порт сервиса должен быть в диапазоне от 1 до 65535")
+	if err := services.CheckPort(s.Port, s.Routes); err != nil {
+		return err
+	}
+	if s.Routes == nil {
+		s.Routes = []string{}
+	}
+	for _, route := range s.Routes {
+		if err := paths.Add(route); err != nil {
+			return err
+		}
 	}
 	return nil
 }

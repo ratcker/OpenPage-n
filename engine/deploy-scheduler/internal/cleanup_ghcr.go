@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ratcker/OpenPage-n/engine/internal/apiclient"
+	"github.com/ratcker/OpenPage-n/engine/internal/services"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
@@ -20,14 +21,19 @@ type ghcrCleaner struct {
 	api *apiClient
 }
 
-func (g ghcrCleaner) deletePackages(ctx context.Context, id string) error {
+func (g ghcrCleaner) deletePackages(ctx context.Context, id string, names []string) error {
 	if !validate.UUID(id) {
 		return errors.New("некорректный UUID проекта")
+	}
+	for _, name := range names {
+		if !services.ValidName(name) {
+			return errors.New("некорректное имя сервиса для очистки образов")
+		}
 	}
 	if err := g.checkAccess(ctx); err != nil {
 		return err
 	}
-	for _, service := range [...]string{"frontend", "backend"} {
+	for _, service := range names {
 		name := id + "-" + service
 		exists, err := g.packageExists(ctx, name)
 		if err != nil {

@@ -15,6 +15,7 @@ import (
 const deletionsPath = "/internal/v1/scheduler/deletions"
 
 type deletionResponse struct {
+	Services       []string   `json:"services"`
 	ID             string     `json:"id"`
 	Status         string     `json:"status"`
 	Ready          bool       `json:"ready"`
@@ -120,6 +121,7 @@ func TestProjectDeletionLifecycle(t *testing.T) {
 	assertState(t, db, shaA, 1, 1)
 
 	h = testHandler(db)
+	started.Services = []string{"frontend"}
 	if got := listDeletions(t, h); !reflect.DeepEqual(got, []deletionResponse{started}) {
 		t.Fatalf("deletion queue changed after restart: %+v", got)
 	}

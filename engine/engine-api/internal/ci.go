@@ -134,6 +134,9 @@ func (a api) patchBuild(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if err == nil {
 		record(w, "build_status", build.Status)
+		if build.FailedService != nil {
+			record(w, "failed_service", *build.FailedService)
+		}
 		if build.deliveryID != "" {
 			record(w, "delivery_id", build.deliveryID)
 		}

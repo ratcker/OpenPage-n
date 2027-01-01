@@ -9,14 +9,13 @@ import (
 
 	"github.com/ratcker/OpenPage-n/engine/internal/buildlog"
 	"github.com/ratcker/OpenPage-n/engine/internal/logging"
+	"github.com/ratcker/OpenPage-n/engine/internal/services"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 )
-
-var serviceOrder = [...]string{"frontend", "backend"}
 
 type adapter struct {
 	diagnostics *diagnostics
@@ -46,10 +45,7 @@ func (a adapter) reconcile(ctx context.Context) (err error) {
 		return err
 	}
 	a.logger = a.logger.With("project_id", b.ProjectID, "build_id", b.ID, "attempt", b.Attempt)
-	for _, service := range serviceOrder {
-		if _, enabled := b.Config.Services[service]; !enabled {
-			continue
-		}
+	for _, service := range services.Names(b.Config.Services) {
 		if b.Cleanup[service] {
 			if b.FailedService == "" && b.ImageDigests[service] == "" {
 				return fmt.Errorf("в сборке %s отмечена очистка сервиса %s без сохранённого результата", b.ID, service)
@@ -91,7 +87,7 @@ func (a adapter) reconcileService(ctx context.Context, b *build, service string)
 		expected = pipelineRun(b, service)
 	}
 	name := expected.GetName()
-	a.logger = a.logger.With("service", service, "run", name)
+	a.logger = a.logger.With("service", service, "service_id", services.ID(b.ProjectID, service), "run", name)
 	if b.PipelineRuns[service] == "" {
 		if err := a.engine.patch(ctx, b, buildPatch{PipelineRuns: map[string]string{service: name}}); err != nil {
 			return false, err

@@ -1,6 +1,7 @@
 package ciadapter
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"reflect"
@@ -26,7 +27,13 @@ var (
 )
 
 func runName(buildID, service string) string {
-	return "openpage-" + buildID + "-" + service
+	name := "openpage-" + buildID + "-" + service
+	// Tekton использует имя запуска и в метках Kubernetes длиной до 63 символов.
+	if len(name) > 63 {
+		sum := sha256.Sum256([]byte(name))
+		return fmt.Sprintf("openpage-%x", sum[:16])
+	}
+	return name
 }
 
 func imageRepository(projectID, service string) string {

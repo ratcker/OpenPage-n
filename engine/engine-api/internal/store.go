@@ -138,6 +138,11 @@ func updateProjectConfig(ctx context.Context, db *sql.DB, id string, previousRev
 		if current.Hostname != config.Hostname {
 			return p, errConflict
 		}
+		for name := range current.Services {
+			if _, exists := config.Services[name]; !exists {
+				return p, errConflict
+			}
+		}
 		if reflect.DeepEqual(current, *config) {
 			return p, tx.Commit()
 		}

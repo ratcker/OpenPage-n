@@ -30,7 +30,7 @@ spec:
             type: PathPrefix
             value: {{ .path | quote }}
       backendRefs:
-        - name: {{ include "openpage-app.serviceName" (dict "projectID" $.Values.project.id "service" .service) | quote }}
+        - name: {{ .service | quote }}
           port: {{ $service.port }}
     {{- end }}
 {{- end }}

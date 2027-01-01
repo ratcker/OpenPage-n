@@ -27,6 +27,7 @@ type projectDeletion struct {
 	Status         string   `json:"status"`
 	Ready          bool     `json:"ready"`
 	CompletedSteps []string `json:"completed_steps"`
+	Services       []string `json:"services"`
 }
 
 func (d projectDeletion) valid() bool {
@@ -49,7 +50,7 @@ func (c *apiClient) deletions(ctx context.Context) ([]projectDeletion, error) {
 	}
 	seen := make(map[string]bool, len(items))
 	for _, d := range items {
-		if !d.valid() || d.Status != "deleting" || seen[d.ID] {
+		if !d.valid() || d.Services == nil || d.Status != "deleting" || seen[d.ID] {
 			return nil, errors.New("Engine API вернул некорректную заявку на удаление")
 		}
 		seen[d.ID] = true

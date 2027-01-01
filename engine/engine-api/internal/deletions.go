@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 var (
@@ -16,13 +18,14 @@ var (
 )
 
 type projectDeletion struct {
-	ID             string     `json:"id"`
-	Status         string     `json:"status"`
-	Ready          bool       `json:"ready"`
-	CompletedSteps []string   `json:"completed_steps"`
-	RequestedAt    *time.Time `json:"requested_at"`
-	UpdatedAt      *time.Time `json:"updated_at"`
-	CompletedAt    *time.Time `json:"completed_at"`
+	Services       *pq.StringArray `json:"services,omitempty"`
+	ID             string          `json:"id"`
+	Status         string          `json:"status"`
+	Ready          bool            `json:"ready"`
+	CompletedSteps []string        `json:"completed_steps"`
+	RequestedAt    *time.Time      `json:"requested_at"`
+	UpdatedAt      *time.Time      `json:"updated_at"`
+	CompletedAt    *time.Time      `json:"completed_at"`
 }
 
 const deletionColumns = `
@@ -40,11 +43,11 @@ const cleanupReady = `
 	    WHERE b.project_id = p.id AND d.status IN ('publishing', 'review')
 	)`
 
-const projectDeletionByID = `SELECT ` + deletionColumns + `, (` + cleanupReady + `)
+const projectDeletionByID = `SELECT ` + deletionColumns + `, NULL::text[], (` + cleanupReady + `)
 	FROM projects p WHERE p.id = $1`
 
 // Платформа может впервые запросить итог удаления уже после purge.
-const purgedDeletionByID = `SELECT id, 'deleted', $2::smallint, NULL, NULL, NULL, false
+const purgedDeletionByID = `SELECT id, 'deleted', $2::smallint, NULL, NULL, NULL, NULL::text[], false
 	FROM purged_project_ids WHERE id = $1`
 
 func (a api) deleteProject(w http.ResponseWriter, r *http.Request, id string) {
@@ -103,7 +106,7 @@ func (a api) patchDeletion(w http.ResponseWriter, r *http.Request, id string) {
 func scanProjectDeletion(row rowScanner) (projectDeletion, error) {
 	var d projectDeletion
 	var step int
-	err := row.Scan(&d.ID, &d.Status, &step, &d.RequestedAt, &d.UpdatedAt, &d.CompletedAt, &d.Ready)
+	err := row.Scan(&d.ID, &d.Status, &step, &d.RequestedAt, &d.UpdatedAt, &d.CompletedAt, &d.Services, &d.Ready)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, errNotFound
 	}
@@ -115,7 +118,14 @@ func scanProjectDeletion(row rowScanner) (projectDeletion, error) {
 }
 
 func listProjectDeletions(ctx context.Context, db *sql.DB) ([]projectDeletion, error) {
-	const query = `SELECT ` + deletionColumns + `, true FROM projects p
+	// Только планировщику нужны имена пакетов, включая запуски без сохранённого дайджеста.
+	const query = `SELECT ` + deletionColumns + `,
+	ARRAY(
+	    SELECT jsonb_object_keys(p.config->'services')
+	    UNION
+	    SELECT jsonb_object_keys(b.pipeline_runs) FROM builds b WHERE b.project_id = p.id
+	    ORDER BY 1
+	), true FROM projects p
 		WHERE ` + cleanupReady + ` ORDER BY p.deletion_requested_at, p.id`
 	return queryList(ctx, db, query, scanProjectDeletion)
 }

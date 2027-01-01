@@ -10,6 +10,7 @@ import (
 
 	"github.com/ratcker/OpenPage-n/engine/internal/apiclient"
 	"github.com/ratcker/OpenPage-n/engine/internal/buildlog"
+	"github.com/ratcker/OpenPage-n/engine/internal/services"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 )
 
@@ -148,11 +149,11 @@ func (b *build) validate() error {
 		b.PipelineRuns == nil || b.ImageDigests == nil || b.Cleanup == nil {
 		return errors.New("Engine API вернул некорректные данные о выполняемой сборке")
 	}
-	if !validate.RepositoryURL(b.RepoURL) || len(b.Config.Services) == 0 {
+	if !validate.RepositoryURL(b.RepoURL) || len(b.Config.Services) == 0 || len(b.Config.Services) > services.MaxCount {
 		return errors.New("неверный адрес репозитория или снимок конфигурации сервисов")
 	}
 	for service, config := range b.Config.Services {
-		if (service != "frontend" && service != "backend") || config.Dockerfile == "" || config.Context == "" {
+		if !services.ValidName(service) || config.Dockerfile == "" || config.Context == "" {
 			return errors.New("в снимке конфигурации сборки указан некорректный сервис")
 		}
 	}

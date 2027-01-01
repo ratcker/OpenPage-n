@@ -28,9 +28,9 @@ func TestKubeErrorOmitsResponse(t *testing.T) {
 
 func TestReconcileAcrossRestarts(t *testing.T) {
 	for _, fail := range []bool{false, true} {
-		name := "success"
+		name := "успешная сборка"
 		if fail {
-			name = "failed frontend"
+			name = "ошибка сборки api"
 		}
 		t.Run(name, func(t *testing.T) { testBuildRecovery(t, fail) })
 	}
@@ -39,6 +39,10 @@ func TestReconcileAcrossRestarts(t *testing.T) {
 func testBuildRecovery(t *testing.T, fail bool) {
 	t.Helper()
 	b := sampleBuild()
+	b.Config.Services = map[string]serviceConfig{
+		"worker": b.Config.Services["backend"],
+		"api":    b.Config.Services["frontend"],
+	}
 	var stateMu sync.Mutex
 	claimed, lostRegistrationResponse, lostOutcomeResponse, lostCleanupResponse := false, false, false, false
 	created := []string{}
@@ -122,7 +126,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 			}
 			service := run.GetLabels()["openpage.rf/service"]
 			name := run.GetName()
-			if b.PipelineRuns[service] != name || (service == "backend" && !b.Cleanup["frontend"]) {
+			if b.PipelineRuns[service] != name || (service == "worker" && !b.Cleanup["api"]) {
 				t.Errorf("created %s before registration or prior service cleanup", service)
 			}
 			created = append(created, service)
@@ -131,7 +135,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 			applyTektonDefaults(run)
 			digest := "sha256:" + strings.Repeat("a", 64)
 			status := "True"
-			if service == "frontend" {
+			if service == "api" {
 				status = "Unknown"
 			}
 			run.Object["status"] = map[string]any{
@@ -207,7 +211,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 				t.Fatalf("expected lost registration response, got %v", err)
 			}
 			stateMu.Lock()
-			if len(runs) != 0 || b.PipelineRuns["frontend"] == "" {
+			if len(runs) != 0 || b.PipelineRuns["api"] == "" {
 				t.Error("creation must wait for confirmation of registration")
 			}
 			stateMu.Unlock()
@@ -216,8 +220,8 @@ func testBuildRecovery(t *testing.T, fail bool) {
 				t.Fatal(err)
 			}
 			stateMu.Lock()
-			run := runs[b.PipelineRuns["frontend"]]
-			if len(created) != 1 || run == nil || b.ImageDigests["frontend"] != "" || b.FailedService != "" {
+			run := runs[b.PipelineRuns["api"]]
+			if len(created) != 1 || run == nil || b.ImageDigests["api"] != "" || b.FailedService != "" {
 				stateMu.Unlock()
 				t.Fatal("expected one running PipelineRun with no saved outcome")
 			}
@@ -242,7 +246,7 @@ func testBuildRecovery(t *testing.T, fail bool) {
 				t.Fatalf("expected lost cleanup response, got %v", err)
 			}
 			stateMu.Lock()
-			if !b.Cleanup["frontend"] || b.Status != "running" {
+			if !b.Cleanup["api"] || b.Status != "running" {
 				t.Error("cleanup was saved before the terminal status")
 			}
 			stateMu.Unlock()
@@ -260,9 +264,9 @@ func testBuildRecovery(t *testing.T, fail bool) {
 	}
 	stateMu.Lock()
 	defer stateMu.Unlock()
-	wantStatus, wantServices := "succeeded", []string{"frontend", "backend"}
+	wantStatus, wantServices := "succeeded", []string{"api", "worker"}
 	if fail {
-		wantStatus, wantServices = "failed", []string{"frontend"}
+		wantStatus, wantServices = "failed", []string{"api"}
 	}
 	out := logs.String()
 	if strings.Count(out, "status="+wantStatus) != 1 || !strings.Contains(out, "build_id="+b.ID) ||

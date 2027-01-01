@@ -3,9 +3,9 @@ package manifestgenerator
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
+	"github.com/ratcker/OpenPage-n/engine/internal/services"
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
 	"gopkg.in/yaml.v3"
 )
@@ -27,6 +27,7 @@ type ProjectSpec struct {
 }
 
 type ServiceSpec struct {
+	DatabaseAccess bool                    `yaml:"databaseAccess,omitempty"`
 	Image          string                  `yaml:"image"`
 	Replicas       int                     `yaml:"replicas"`
 	Port           *int                    `yaml:"port,omitempty"`
@@ -125,18 +126,19 @@ func BuildValues(spec ReleaseSpec) ([]byte, error) {
 		return nil, errors.New("укажите project.configRevision")
 	case len(spec.Services) == 0:
 		return nil, errors.New("укажите хотя бы один сервис")
+	case len(spec.Services) > services.MaxCount:
+		return nil, fmt.Errorf("в проекте допустимо не более %d сервисов", services.MaxCount)
 	}
-
-	names := make([]string, 0, len(spec.Services))
-	for name := range spec.Services {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
+	for _, name := range services.Names(spec.Services) {
 		service := spec.Services[name]
+		if err := services.CheckPort(service.Port, nil); err != nil {
+			return nil, err
+		}
 		switch {
-		case strings.TrimSpace(name) == "":
-			return nil, errors.New("укажите имя сервиса")
+		case !services.ValidName(name):
+			return nil, errors.New("укажите корректное имя сервиса")
+		case service.DatabaseAccess && spec.PostgreSQL == nil:
+			return nil, errors.New("для доступа к БД укажите настройки PostgreSQL")
 		case strings.TrimSpace(service.Image) == "":
 			return nil, errors.New("укажите образ сервиса")
 		case strings.TrimSpace(service.Resources.Requests.CPU) == "" || strings.TrimSpace(service.Resources.Requests.Memory) == "":
@@ -145,9 +147,16 @@ func BuildValues(spec ReleaseSpec) ([]byte, error) {
 			return nil, errors.New("в limits сервиса укажите cpu и memory")
 		}
 	}
+	paths := services.RouteSet{}
 	for i, route := range spec.Routes {
 		if strings.TrimSpace(route.Path) == "" || strings.TrimSpace(route.Service) == "" {
 			return nil, fmt.Errorf("для маршрута %d укажите path и service", i+1)
+		}
+		if spec.Services[route.Service].Port == nil {
+			return nil, fmt.Errorf("для маршрута %d укажите существующий сервис с портом", i+1)
+		}
+		if err := paths.Add(route.Path); err != nil {
+			return nil, fmt.Errorf("маршрут %d: %w", i+1, err)
 		}
 	}
 	if len(spec.Routes) != 0 && (strings.TrimSpace(spec.Gateway.Name) == "" || strings.TrimSpace(spec.Gateway.Namespace) == "") {

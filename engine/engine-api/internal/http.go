@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ratcker/OpenPage-n/engine/internal/validate"
+	strictjson "sigs.k8s.io/json"
 )
 
 const dbTimeout = 5 * time.Second
@@ -128,12 +129,12 @@ func (a api) createProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "укажите id в формате UUID и публичный HTTPS-адрес репозитория в repo_url")
 		return
 	}
-	if err := normalizeConfig(input.Config); err != nil {
+	if err := normalizeConfig(input.ID, input.Config); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	record(w, "project_id", strings.ToLower(input.ID))
+	record(w, "project_id", strings.ToLower(input.ID), "services", len(input.Config.Services))
 	enabled := input.Enabled == nil || *input.Enabled
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
@@ -157,7 +158,7 @@ func (a api) configureProject(w http.ResponseWriter, r *http.Request, id string)
 		writeError(w, http.StatusBadRequest, "значение previous_revision не может быть отрицательным")
 		return
 	}
-	if err := normalizeConfig(input.Config); err != nil {
+	if err := normalizeConfig(id, input.Config); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -213,10 +214,12 @@ func serviceAuth(token string, next http.HandlerFunc) http.Handler {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err == nil && decoder.Decode(new(json.RawMessage)) == io.EOF {
-		return true
+	// Обычный декодер молча заменяет сервис при повторе ключа в services.
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err == nil {
+		if violations, err := strictjson.UnmarshalStrict(data, dst); err == nil && len(violations) == 0 {
+			return true
+		}
 	}
 	writeError(w, http.StatusBadRequest, "не удалось разобрать JSON в запросе")
 	return false

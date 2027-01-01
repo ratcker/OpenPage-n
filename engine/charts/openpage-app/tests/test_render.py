@@ -48,7 +48,7 @@ class TestRender(unittest.TestCase):
             for doc in docs if doc["kind"] != "Namespace"
         ))
         services = {doc["metadata"]["name"]: doc["spec"] for doc in docs if doc["kind"] == "Service"}
-        backend_names = {}
+        self.assertEqual(set(services), set(self.values["services"]))
         for doc in docs:
             if doc["kind"] != "Deployment":
                 continue
@@ -56,8 +56,7 @@ class TestRender(unittest.TestCase):
             pod = spec["template"]
             container, = pod["spec"]["containers"]
             config = self.values["services"][container["name"]]
-            resource_name = doc["metadata"]["name"]
-            backend_names[container["name"]] = resource_name
+            resource_name = container["name"]
             self.assertEqual(spec["replicas"], config["replicas"])
             self.assertEqual(spec["progressDeadlineSeconds"], 600)
             self.assertEqual(spec["strategy"]["rollingUpdate"], {"maxSurge": 1, "maxUnavailable": 0})
@@ -82,6 +81,7 @@ class TestRender(unittest.TestCase):
                 {"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"},
             ])
             self.assertFalse(pod["spec"]["automountServiceAccountToken"])
+            self.assertFalse(pod["spec"]["enableServiceLinks"])
             self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
             self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
             if "env" in config:
@@ -96,7 +96,7 @@ class TestRender(unittest.TestCase):
             {
                 "matches": [{"path": {"type": "PathPrefix", "value": item["path"]}}],
                 "backendRefs": [{
-                    "name": backend_names[item["service"]],
+                    "name": item["service"],
                     "port": self.values["services"][item["service"]]["port"],
                 }],
             }
@@ -261,6 +261,17 @@ class TestRender(unittest.TestCase):
                 del invalid["services"]["backend"][section][key]
                 self.assertIn(f"для DATABASE_URL требуется {key}", self.helm(invalid).stderr)
 
+    def test_database_access_is_explicit(self):
+        values = yaml.safe_load((CHART / "tests/values-stateful.yaml").read_text())
+        values["services"]["backend"]["databaseAccess"] = False
+        self.assertIn("без доступа к БД", self.helm(values).stderr)
+        values["services"]["backend"].pop("secretEnv")
+        values["services"]["backend"].pop("env")
+        for doc in self.render(values):
+            if doc["kind"] == "Deployment":
+                container, = doc["spec"]["template"]["spec"]["containers"]
+                self.assertNotIn("DATABASE_URL", [item["name"] for item in container.get("env", [])])
+
     def test_invalid_values(self):
         for key, invalid in [
             ("image", "ghcr.io/example/frontend:latest"),
@@ -281,8 +292,12 @@ class TestRender(unittest.TestCase):
                 values = dict(self.values, **{key: invalid})
                 self.assertNotEqual(self.helm(values).returncode, 0)
 
-        values = dict(self.values, routes=[], services={"INVALID": self.values["services"]["frontend"]})
-        self.assertNotEqual(self.helm(values).returncode, 0)
+        for name in ("INVALID", "postgresql", "kubernetes", "localhost"):
+            with self.subTest(name=name):
+                values = dict(self.values, routes=[], services={name: self.values["services"]["frontend"]})
+                self.assertNotEqual(self.helm(values).returncode, 0)
+        self.values["services"]["worker"] = self.values["services"]["frontend"]
+        self.assertNotEqual(self.helm(self.values).returncode, 0)
 
 
 if __name__ == "__main__":

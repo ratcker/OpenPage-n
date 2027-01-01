@@ -262,7 +262,8 @@ func (c localCluster) reconcile(ctx context.Context, id string, manifests []gene
 	return len(desired) == 0, nil
 }
 
-func (c localCluster) runStep(ctx context.Context, id, step string) (bool, error) {
+func (c localCluster) runStep(ctx context.Context, d projectDeletion, step string) (bool, error) {
+	id := d.ID
 	if !validate.UUID(id) {
 		return false, errors.New("некорректный UUID проекта")
 	}
