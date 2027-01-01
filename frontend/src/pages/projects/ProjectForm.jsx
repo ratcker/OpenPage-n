@@ -3,9 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 
 import { createProject } from '../../api/projects.js';
 import { previewAddress } from './projectDomain.js';
+import { ProjectField, ServiceFields } from './ProjectFields.jsx';
+import { initialServices, maxServices, readServices } from './projectServices.js';
 import VariableFields from './VariableFields.jsx';
-
-const serviceNames = ['frontend', 'backend'];
 
 function readVariables(fields, name, usedKeys) {
   const values = fields.getAll(`${name}_value`);
@@ -29,23 +29,9 @@ function readVariables(fields, name, usedKeys) {
   return Object.fromEntries(entries);
 }
 
-function readProject(form) {
+function readProject(form, rows) {
   const fields = new FormData(form);
-  const services = {};
-  for (const service of serviceNames) {
-    if (!fields.has(service)) continue;
-    const dockerfile = fields.get(`${service}_dockerfile`).trim();
-    const context = fields.get(`${service}_context`).trim();
-    const port = fields.get(`${service}_port`);
-    services[service] = {
-      dockerfile,
-      ...(context && { context }),
-      ...(port && { port: Number(port) }),
-    };
-  }
-  if (!Object.keys(services).length) {
-    throw new Error('Включите хотя бы один сервис, frontend или backend.');
-  }
+  const services = readServices(fields, rows);
 
   // Переменные и секреты попадают в одно окружение сервиса, поэтому имена проверяем вместе.
   const usedKeys = new Set();
@@ -68,63 +54,13 @@ function errorText(value) {
   return Object.values(value).map(errorText).filter(Boolean).join(' ');
 }
 
-function ProjectField({ label, error, hint, ...input }) {
-  const id = useId();
-  return (
-    <div className="project-field">
-      <label>
-        <span>{label}</span>
-        <input
-          {...input}
-          aria-invalid={Boolean(error) || undefined}
-          aria-describedby={error || hint ? id : undefined}
-        />
-      </label>
-      {error || hint ? (
-        <small id={id} role={error ? 'alert' : undefined} className={error ? 'project-field-error' : undefined}>
-          {error || hint}
-        </small>
-      ) : null}
-    </div>
-  );
-}
-
-function ServiceFields({ name, label, defaultChecked = false }) {
-  const [enabled, setEnabled] = useState(defaultChecked);
-  const fieldsId = useId();
-
-  return (
-    <div className="project-service">
-      <label className="project-toggle">
-        <input
-          type="checkbox"
-          name={name}
-          checked={enabled}
-          aria-controls={fieldsId}
-          onChange={(event) => setEnabled(event.target.checked)}
-        />
-        {label}
-      </label>
-      <div id={fieldsId} hidden={!enabled}>
-        <fieldset className="project-service-fields" disabled={!enabled} aria-label={`Настройки ${label}`}>
-          <ProjectField label="Dockerfile" name={`${name}_dockerfile`} placeholder="Dockerfile" required />
-          <ProjectField label="Контекст сборки" name={`${name}_context`} placeholder="Каталог Dockerfile" />
-          <ProjectField
-            label="Порт"
-            name={`${name}_port`}
-            type="number"
-            min="1"
-            max="65535"
-            placeholder={name === 'frontend' ? '80' : '8000'}
-          />
-        </fieldset>
-      </div>
-    </div>
-  );
-}
-
 export default function ProjectForm({ baseDomain, canSubmit }) {
   const navigate = useNavigate();
+  const [services, setServices] = useState(initialServices);
+  const nextService = useRef(initialServices.length);
+  // Явно включённую БД оставляем и после удаления последнего получателя реквизитов.
+  const [explicitPostgresql, setExplicitPostgresql] = useState(false);
+  const needsDatabase = services.some(row => row.databaseAccess);
   const [subdomain, setSubdomain] = useState('');
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState({});
@@ -150,6 +86,23 @@ export default function ProjectForm({ baseDomain, canSubmit }) {
     target.focus();
   }, [errors, pending]);
 
+  function addService() {
+    const id = nextService.current++;
+    setServices(current => [...current, { id }]);
+  }
+
+  function removeService(id) {
+    if (errors.service) setErrors({});
+    setServices(current => current.filter(row => row.id !== id));
+    const remaining = services.find(row => row.id !== id);
+    form.current.elements.namedItem(`service_${remaining.id}_name`).focus();
+  }
+
+  function togglePostgresql(enabled) {
+    setExplicitPostgresql(enabled);
+    if (!enabled) setServices(current => current.map(row => ({ ...row, databaseAccess: false })));
+  }
+
   function clearVariableError() {
     if (errors.variable) setErrors({});
   }
@@ -160,9 +113,13 @@ export default function ProjectForm({ baseDomain, canSubmit }) {
 
     let data;
     try {
-      data = readProject(event.currentTarget);
+      data = readProject(event.currentTarget, services);
     } catch (error) {
-      setErrors({ config: error.message, variable: error.cause });
+      if (error.cause?.rowId != null) {
+        setErrors({ service: { ...error.cause, message: error.message } });
+      } else {
+        setErrors({ config: error.message, variable: error.cause });
+      }
       return;
     }
 
@@ -233,8 +190,29 @@ export default function ProjectForm({ baseDomain, canSubmit }) {
 
         <section className="projects-panel">
           <h2>Сервисы</h2>
-          <ServiceFields name="frontend" label="Frontend" defaultChecked />
-          <ServiceFields name="backend" label="Backend" />
+          {services.map((row, index) => (
+            <ServiceFields
+              key={row.id}
+              row={row}
+              number={index + 1}
+              canRemove={services.length > 1}
+              onRemove={() => removeService(row.id)}
+              onAccess={checked => setServices(current => current.map(item =>
+                item.id === row.id ? { ...item, databaseAccess: checked } : item))}
+              error={errors.service?.rowId === row.id ? errors.service : null}
+              onEdit={() => { if (errors.service) setErrors({}); }}
+            />
+          ))}
+          <button
+            type="button"
+            className="projects-button"
+            disabled={services.length >= maxServices}
+            onClick={addService}
+          >
+            Добавить сервис
+          </button>
+          <small>До {maxServices} сервисов. После создания проекта изменить их имена нельзя.</small>
+          {needsDatabase && <small role="status">Для выбранных сервисов будет включена общая PostgreSQL.</small>}
         </section>
 
         <details className="extra-options">
@@ -242,9 +220,17 @@ export default function ProjectForm({ baseDomain, canSubmit }) {
           <section className="projects-panel">
             <h2>База данных</h2>
             <label className="project-toggle">
-              <input type="checkbox" name="postgresql" />
+              <input
+                type="checkbox"
+                name="postgresql"
+                checked={explicitPostgresql || needsDatabase}
+                onChange={event => togglePostgresql(event.target.checked)}
+              />
               Включить PostgreSQL
             </label>
+            <small>{needsDatabase
+              ? 'Отключение PostgreSQL снимет отметки доступа к БД у всех сервисов.'
+              : 'Чтобы передать реквизиты подключения, отметьте «Нужен доступ к БД» у выбранных сервисов.'}</small>
           </section>
 
           {['env', 'secrets'].map((name) => (

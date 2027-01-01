@@ -91,6 +91,10 @@ describe('авторизация и маршруты', () => {
         id: 'demo', name: expired ? 'Обновлённый проект' : 'Демо',
         repo_url: 'https://example.test/demo', domain: 'demo.example.test',
         registration_status: 'registered', deletion_status: 'active', build_status: 'succeeded',
+        postgresql_enabled: false,
+        services: {
+          bot: { id: 'bot-id', dockerfile: 'Dockerfile', context: '.', port: null, routes: [], database_access: false },
+        },
       }]);
     });
     mockApi({

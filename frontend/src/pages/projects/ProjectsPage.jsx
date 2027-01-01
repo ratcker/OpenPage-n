@@ -48,6 +48,31 @@ function ProjectId({ id }) {
   );
 }
 
+function ProjectServices({ project }) {
+  return (
+    <details className="project-technical project-services" open>
+      <summary>Сервисы проекта</summary>
+      <dl>
+        {Object.entries(project.services).map(([name, service]) => (
+          <div key={service.id}>
+            <dt>
+              <code>{service.port ? `${name}:${service.port}` : name}</code>
+              {service.database_access && <small>Доступ к БД</small>}
+            </dt>
+            <dd>
+              {service.routes.length ? (
+                <span>Публичные маршруты {service.routes.map(path => <code key={path}>{path}</code>)}</span>
+              ) : service.port ? 'Доступен внутри проекта' : 'Фоновый сервис'}
+              <small>Dockerfile <code>{service.dockerfile}</code> · Контекст <code>{service.context}</code></small>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p>PostgreSQL {project.postgresql_enabled ? 'включена' : 'отключена'}</p>
+    </details>
+  );
+}
+
 export default function ProjectsPage() {
   const { state } = useLocation();
   const { projects, removed, loading, error, reload } = useProjects();
@@ -123,6 +148,7 @@ export default function ProjectsPage() {
                 <dd>{project.domain ? <code>{projectAddress(project.domain)}</code> : 'Домен не указан'}</dd>
               </div>
             </dl>
+            {!isDeleting && <ProjectServices project={project} />}
             {!isDeleting && project.registration_status === 'registered' && (
               <BuildHistory key={project.id} project={project} labels={buildLabels} reload={reload} />
             )}
@@ -130,6 +156,9 @@ export default function ProjectsPage() {
               <details className="project-technical">
                 <summary>Технические сведения</summary>
                 {!isDeleting && <p>Регистрация · {registrationLabels[project.registration_status] ?? 'Статус недоступен'}</p>}
+                {!isDeleting && Object.entries(project.services).map(([name, service]) => (
+                  <p key={service.id}>ID сервиса {name} <code>{service.id}</code></p>
+                ))}
                 {project.registration_status === 'registered' && <ProjectId key={project.id} id={project.id} />}
               </details>
             )}

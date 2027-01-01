@@ -22,6 +22,10 @@ afterEach(() => {
 it.each([
   ['регистрация', () => register({}), { email: {} }],
   ['проекты', getProjects, [null]],
+  ['сервисы проекта', getProjects, [{
+    id: 'id', name: 'private', postgresql_enabled: false,
+    services: { bot: { id: 'id', port: null, dockerfile: 'Dockerfile', context: '.', database_access: false, routes: [{}] } },
+  }]],
   ['библиотека', getKnowledgeLibrary, { results: [{ book: null }] }],
   ['статьи', getKnowledgeArticles, { results: [{ id: 'id', title: 'private', body: [] }] }],
   ['профиль', getKnowledgeProfile, { display_name: 'private', bio: {} }],

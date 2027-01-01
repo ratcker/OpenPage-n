@@ -121,6 +121,8 @@
 }
 
 .project-form,
+.project-service,
+.project-routes,
 .project-service-fields {
   min-width: 0;
   display: grid;
@@ -183,9 +185,54 @@
   accent-color: var(--accent);
 }
 
+.project-service {
+  justify-items: start;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.project-service h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.project-service .ribbon-heading,
+.project-service-fields,
+.project-routes,
+.project-route {
+  width: 100%;
+}
+
 .project-service-fields {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 100px;
-  padding-top: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.project-routes {
+  justify-items: start;
+  gap: 8px;
+}
+
+.project-routes[hidden] {
+  display: none;
+}
+
+.project-routes legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--soft-text);
+}
+
+.project-route {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+}
+
+.project-route .projects-button {
+  min-height: 42px;
 }
 
 .project-variable-row {
@@ -298,6 +345,7 @@
 }
 
 .project-technical {
+  overflow-wrap: anywhere;
   border-block: 1px solid var(--rule);
 }
 
@@ -318,6 +366,43 @@
 
 .project-technical[open] > summary::after, .extra-options[open] > summary::after {
   content: '−';
+}
+
+.project-services {
+  border-bottom: 0;
+  font-size: .85rem;
+}
+
+.project-services dl {
+  margin: 0;
+  display: grid;
+  gap: 16px;
+}
+
+.project-services dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 6px 14px;
+}
+
+.project-services dd {
+  margin: 0;
+}
+
+.project-services dt code {
+  color: var(--accent);
+}
+
+.project-services dd span code {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: 6px;
+}
+
+.project-services small {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted-text);
 }
 
 .project-technical .project-id {
@@ -406,6 +491,7 @@
     padding-bottom: 64px;
   }
 
+  .project-services dl > div,
   .project-service-fields,
   .project-variable-row {
     grid-template-columns: minmax(0, 1fr);

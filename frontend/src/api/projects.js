@@ -2,10 +2,21 @@ import { authorizedRequest, authorizedRequestWithHeaders, invalidResponse } from
 
 const PROJECTS_URL = '/api/projects/';
 
+function validService(service) {
+  return typeof service?.id === 'string' && typeof service.dockerfile === 'string'
+    && typeof service.context === 'string' && typeof service.database_access === 'boolean'
+    && (service.port === null || (Number.isInteger(service.port) && service.port > 0 && service.port <= 65535))
+    && Array.isArray(service.routes) && service.routes.every(route => typeof route === 'string')
+    && (service.port !== null || !service.routes.length);
+}
+
 export async function getProjects() {
   const { data: projects, headers } = await authorizedRequestWithHeaders(PROJECTS_URL);
   if (!Array.isArray(projects) || !projects.every(project =>
     typeof project?.id === 'string' && typeof project.name === 'string'
+    && typeof project.postgresql_enabled === 'boolean'
+    && project.services && typeof project.services === 'object' && !Array.isArray(project.services)
+    && Object.keys(project.services).length > 0 && Object.values(project.services).every(validService)
     && (project.domain == null || typeof project.domain === 'string')
     && (project.repo_url == null || typeof project.repo_url === 'string')
   )) throw invalidResponse();

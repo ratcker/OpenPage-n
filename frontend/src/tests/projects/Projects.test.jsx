@@ -14,6 +14,17 @@ const project = {
   repo_url: 'https://github.com/owner/demo',
   subdomain: 'пример',
   domain: 'xn--e1afmkfd.xn--e1afmkfd.xn--p1ai',
+  postgresql_enabled: true,
+  services: {
+    api: {
+      id: '9cbad76ec79404898d6e1f84ed4712f9', dockerfile: 'api/Dockerfile', context: '.',
+      port: 8000, routes: ['/api', '/auth'], database_access: false,
+    },
+    'queue-worker': {
+      id: '6047fc3545ef8fd8312592b9dda646be', dockerfile: 'jobs/Dockerfile', context: 'jobs',
+      port: null, routes: [], database_access: true,
+    },
+  },
   registration_status: 'registered',
   deletion_status: 'active',
   build_status: 'pending',
@@ -47,12 +58,14 @@ function renderPage(path = '/projects') {
   );
 }
 
+function serviceFields(number) {
+  return within(screen.getByRole('group', { name: `Сервис ${number}` }));
+}
+
 async function fillRequiredFields() {
   fireEvent.change(await screen.findByLabelText('Название проекта'), { target: { value: project.name } });
   fireEvent.change(screen.getByLabelText('URL репозитория'), { target: { value: project.repo_url } });
   fireEvent.change(screen.getByLabelText('Поддомен'), { target: { value: 'ПриМер' } });
-  const service = within(screen.getByRole('group', { name: 'Настройки Frontend' }));
-  fireEvent.change(service.getByLabelText('Dockerfile'), { target: { value: 'web/Dockerfile' } });
 }
 
 afterEach(() => {
@@ -109,6 +122,36 @@ describe('Мои проекты', () => {
     await browser.click(screen.getByRole('button', { name: 'Обновить статус' }));
     expect(await screen.findByText('Сборка успешна')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /пример\.пример\.рф/ })).not.toBeInTheDocument();
+  });
+
+  it('показывает маршруты, выборочный доступ к БД и технические данные сервисов', async () => {
+    mockProjects(() => Promise.resolve(jsonResponse([project])));
+    const browser = userEvent.setup();
+    renderPage();
+
+    const api = (await screen.findByText('api:8000')).closest('div');
+    expect(api).toHaveTextContent('api/Dockerfile');
+    expect(within(api).getByText('/api')).toBeVisible();
+    expect(within(api).getByText('/auth')).toBeVisible();
+    expect(api).not.toHaveTextContent('Доступ к БД');
+    const worker = screen.getByText('queue-worker').closest('div');
+    expect(worker).toHaveTextContent('Фоновый сервис');
+    expect(worker).toHaveTextContent('Доступ к БД');
+    expect(screen.getByText('PostgreSQL включена')).toBeVisible();
+    await browser.click(screen.getByText('Технические сведения'));
+    for (const service of Object.values(project.services)) {
+      expect(screen.getByText(service.id)).toBeVisible();
+    }
+  });
+
+  it('показывает внутренний адрес сервиса без публичных маршрутов', async () => {
+    const services = { search: { ...project.services.api, routes: [] } };
+    mockProjects(() => Promise.resolve(jsonResponse([{ ...project, services, postgresql_enabled: false }])));
+    renderPage();
+    expect(await screen.findByText('search:8000')).toBeVisible();
+    expect(screen.getByText('Доступен внутри проекта')).toBeVisible();
+    expect(screen.getByText('PostgreSQL отключена')).toBeVisible();
+    expect(screen.queryByText('Публичные маршруты')).not.toBeInTheDocument();
   });
 
   it('показывает UUID зарегистрированного проекта и копирует его', async () => {
@@ -261,7 +304,148 @@ describe('Создание проекта', () => {
     expect(screen.getByText('—')).toBeInTheDocument();
   });
 
-  it('отправляет только включённые сервисы, шифруемые значения и параметры по контракту API', async () => {
+  it('предлагает два готовых сервиса, не выдавая им доступ к БД по имени', async () => {
+    const post = vi.fn(async () => jsonResponse(project, 201));
+    mockProjects(async () => jsonResponse([]), post);
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    expect(screen.getByRole('button', { name: 'Добавить сервис' })).toBeDisabled();
+    expect(serviceFields(2).getByLabelText('Техническое имя')).toHaveValue('backend');
+    const browser = userEvent.setup();
+    await browser.click(screen.getByText('Дополнительные настройки'));
+    await browser.click(screen.getByLabelText('Включить PostgreSQL'));
+    await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
+    expect(JSON.parse(post.mock.calls[0][0].body).config.services).toEqual({
+      frontend: { dockerfile: 'frontend/Dockerfile', port: 80, routes: ['/'], database_access: false },
+      backend: { dockerfile: 'backend/Dockerfile', port: 8000, routes: ['/api'], database_access: false },
+    });
+  });
+
+  it('различает фоновый и внутренний сервисы при смене порта и состава проекта', async () => {
+    const post = vi.fn(async () => jsonResponse(project, 201));
+    mockProjects(async () => jsonResponse([]), post);
+    const browser = userEvent.setup();
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    const first = serviceFields(1);
+    const port = first.getByLabelText('Порт');
+    await browser.clear(port);
+    expect(first.queryByRole('button', { name: 'Добавить маршрут' })).not.toBeInTheDocument();
+    await browser.type(port, '8080');
+    expect(first.getByLabelText('Публичный маршрут 1')).toHaveValue('/');
+    await browser.clear(port);
+    fireEvent.change(first.getByLabelText('Техническое имя'), { target: { value: 'bot' } });
+    await browser.click(first.getByLabelText('Нужен доступ к БД'));
+    expect(screen.getByLabelText('Включить PostgreSQL')).toBeChecked();
+    await browser.click(screen.getByRole('button', { name: 'Убрать сервис 2' }));
+    expect(first.getByLabelText('Техническое имя')).toHaveFocus();
+    await browser.click(screen.getByRole('button', { name: 'Добавить сервис' }));
+    const second = serviceFields(2);
+    expect(second.getByLabelText('Техническое имя')).toHaveFocus();
+    expect(second.getByLabelText('Порт')).toHaveValue(null);
+    await browser.type(second.getByLabelText('Техническое имя'), 'search');
+    await browser.type(second.getByLabelText('Dockerfile'), 'Dockerfile');
+    await browser.type(second.getByLabelText('Порт'), '65535');
+    await browser.click(second.getByRole('button', { name: 'Добавить маршрут' }));
+    await browser.click(second.getByRole('button', { name: 'Убрать маршрут 1' }));
+    expect(second.getByRole('button', { name: 'Добавить маршрут' })).toHaveFocus();
+    await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
+    const { services, postgresql } = JSON.parse(post.mock.calls[0][0].body).config;
+    expect(services).toEqual({
+      bot: { dockerfile: 'frontend/Dockerfile', port: null, routes: [], database_access: true },
+      search: { dockerfile: 'Dockerfile', port: 65535, routes: [], database_access: false },
+    });
+    expect(postgresql).toEqual({ enabled: true });
+  });
+
+  it('сбрасывает доступ обоих сервисов при отключении PostgreSQL', async () => {
+    mockProjects(async () => jsonResponse([]));
+    const browser = userEvent.setup();
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    await browser.click(screen.getByText('Дополнительные настройки'));
+    const postgres = screen.getByLabelText('Включить PostgreSQL');
+    const access = screen.getAllByLabelText('Нужен доступ к БД');
+    for (const checkbox of access) await browser.click(checkbox);
+    expect(postgres).toBeChecked();
+    await browser.click(postgres);
+    for (const checkbox of access) expect(checkbox).not.toBeChecked();
+    expect(postgres).not.toBeChecked();
+    await browser.click(access[0]);
+    await browser.click(screen.getByRole('button', { name: 'Убрать сервис 1' }));
+    expect(postgres).not.toBeChecked();
+    expect(serviceFields(1).getByLabelText('Нужен доступ к БД')).not.toBeChecked();
+  });
+
+  it.each([
+    ['Техническое имя', 'frontend', 'уникальными'],
+    ['Техническое имя', 'postgresql', 'зарезервировано'],
+    ['Техническое имя', 'API_service', 'строчные'],
+    ['Dockerfile', '../Dockerfile', 'относительный путь'],
+    ['Контекст сборки', '/root', 'относительный путь'],
+    ['Публичный маршрут 1', '/', 'уже есть'],
+    ['Публичный маршрут 1', '/%2e./api', 'Укажите путь'],
+  ])('останавливает отправку и выделяет поле %s со значением %s', async (label, value, message) => {
+    const post = vi.fn();
+    mockProjects(async () => jsonResponse([]), post);
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    const input = serviceFields(2).getByLabelText(label);
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Создать проект' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(input).toHaveFocus();
+    expect(input).toHaveAccessibleDescription(new RegExp(message));
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'x' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('учитывает совпадающие префиксы и общий лимит маршрутов обоих сервисов', async () => {
+    const post = vi.fn(async () => jsonResponse(project, 201));
+    mockProjects(async () => jsonResponse([]), post);
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    const first = serviceFields(1);
+    const second = serviceFields(2);
+    const submit = screen.getByRole('button', { name: 'Создать проект' });
+    fireEvent.change(first.getByLabelText('Публичный маршрут 1'), { target: { value: '/%61pi/' } });
+    fireEvent.click(submit);
+    expect(screen.getByRole('alert')).toHaveTextContent('Такой маршрут уже есть');
+    fireEvent.change(first.getByLabelText('Публичный маршрут 1'), { target: { value: '/api/v1' } });
+
+    const add = second.getByRole('button', { name: 'Добавить маршрут' });
+    for (let i = 2; i <= 16; ++i) {
+      fireEvent.click(add);
+      fireEvent.change(second.getByLabelText(`Публичный маршрут ${i}`), { target: { value: `/v${i}` } });
+    }
+    fireEvent.click(submit);
+    expect(screen.getByRole('alert')).toHaveTextContent('не более 16 маршрутов');
+    expect(second.getByLabelText('Публичный маршрут 16')).toHaveFocus();
+    expect(post).not.toHaveBeenCalled();
+
+    fireEvent.click(second.getByRole('button', { name: 'Убрать маршрут 2' }));
+    await userEvent.click(submit);
+    const services = JSON.parse(post.mock.calls[0][0].body).config.services;
+    expect(services.frontend.routes).toEqual(['/api/v1']);
+    expect(services.backend.routes).toEqual(['/api', ...Array.from({ length: 14 }, (_, i) => `/v${i + 3}`)]);
+  });
+
+  it.each(['0', '65536', '1.5'])('не отправляет недопустимый порт %s', async value => {
+    const post = vi.fn();
+    mockProjects(async () => jsonResponse([]), post);
+    renderPage('/projects/new');
+    await fillRequiredFields();
+    const port = serviceFields(2).getByLabelText('Порт');
+    fireEvent.change(port, { target: { value } });
+    expect(port).toBeInvalid();
+    fireEvent.submit(screen.getByRole('form'));
+    expect(screen.getByRole('alert')).toHaveTextContent('целое число от 1 до 65535');
+    expect(port).toHaveFocus();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('отправляет только оставшиеся сервисы, шифруемые значения и параметры по контракту API', async () => {
     let finish;
     const post = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
     const get = vi.fn()
@@ -276,14 +460,19 @@ describe('Создание проекта', () => {
     expect(screen.getByText('https://пример.пример.рф')).toBeInTheDocument();
     expect(screen.getByText('Адрес проекта')).toBeInTheDocument();
     expect(screen.getByText('openpage')).toBeInTheDocument();
-    await browser.click(screen.getByRole('checkbox', { name: 'Frontend' }));
-    await browser.click(screen.getByRole('checkbox', { name: 'Backend' }));
-    const service = within(screen.getByRole('group', { name: 'Настройки Backend' }));
+    await browser.click(screen.getByRole('button', { name: 'Убрать сервис 1' }));
+    const service = serviceFields(1);
+    expect(service.getByLabelText('Техническое имя')).toHaveValue('backend');
+    fireEvent.change(service.getByLabelText('Техническое имя'), { target: { value: 'public-api' } });
+    await browser.click(service.getByRole('button', { name: 'Добавить маршрут' }));
+    expect(service.getByLabelText('Публичный маршрут 2')).toHaveFocus();
+    await browser.type(service.getByLabelText('Публичный маршрут 2'), '/auth');
     fireEvent.change(service.getByLabelText('Dockerfile'), { target: { value: 'api/Dockerfile' } });
     fireEvent.change(service.getByLabelText('Контекст сборки'), { target: { value: 'api' } });
     fireEvent.change(service.getByLabelText('Порт'), { target: { value: '3000' } });
     await browser.click(screen.getByText('Дополнительные настройки'));
     await browser.click(screen.getByRole('checkbox', { name: 'Включить PostgreSQL' }));
+    await browser.click(service.getByLabelText('Нужен доступ к БД'));
     await browser.click(screen.getByRole('button', { name: 'Добавить переменную' }));
     await browser.click(screen.getByRole('button', { name: 'Добавить переменную' }));
     await browser.click(screen.getByRole('button', { name: 'Убрать (переменная 1)' }));
@@ -307,7 +496,12 @@ describe('Создание проекта', () => {
       repo_url: project.repo_url,
       subdomain: 'ПриМер',
       config: {
-        services: { backend: { dockerfile: 'api/Dockerfile', context: 'api', port: 3000 } },
+        services: {
+          'public-api': {
+            dockerfile: 'api/Dockerfile', context: 'api', port: 3000,
+            routes: ['/api', '/auth'], database_access: true,
+          },
+        },
         postgresql: { enabled: true },
         env: { APP_MODE: 'demo' },
         secrets: { API_TOKEN: 'synthetic-token' },
@@ -319,18 +513,16 @@ describe('Создание проекта', () => {
     expect(storage).not.toHaveBeenCalled();
   });
 
-  it('останавливает отправку без сервисов и с повторяющимися ключами', async () => {
+  it('сохраняет последний сервис и останавливает отправку с повторяющимися ключами', async () => {
     const post = vi.fn();
     mockProjects(() => Promise.resolve(jsonResponse([])), post);
     const browser = userEvent.setup();
     renderPage('/projects/new');
     await fillRequiredFields();
-    await browser.click(screen.getByRole('checkbox', { name: 'Frontend' }));
-    await browser.click(screen.getByRole('button', { name: 'Создать проект' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('Включите хотя бы один сервис');
-    await browser.click(screen.getByRole('checkbox', { name: 'Frontend' }));
-    expect(within(screen.getByRole('group', { name: 'Настройки Frontend' })).getByLabelText('Dockerfile'))
-      .toHaveValue('web/Dockerfile');
+    fireEvent.change(serviceFields(1).getByLabelText('Dockerfile'), { target: { value: 'web/Dockerfile' } });
+    await browser.click(screen.getByRole('button', { name: 'Убрать сервис 2' }));
+    expect(screen.queryByRole('button', { name: /Убрать сервис/ })).not.toBeInTheDocument();
+    expect(serviceFields(1).getByLabelText('Dockerfile')).toHaveValue('web/Dockerfile');
     await browser.click(screen.getByText('Дополнительные настройки'));
     await browser.click(screen.getByRole('button', { name: 'Добавить переменную' }));
     await browser.click(screen.getByRole('button', { name: 'Добавить секрет' }));
@@ -457,9 +649,9 @@ it('показывает диагностику и повторяет тольк
     enabled: true, sha: '1234567890abcdef', observed_revision: 4, config_revision: 2, last_build_id: 'old',
     builds: [{
       id: 'old', sha: '1234567890abcdef', config_revision: 2, attempt: 3,
-      created_at: '2026-01-01T10:00:00Z', status: 'failed', failed_service: 'frontend',
+      created_at: '2026-01-01T10:00:00Z', status: 'failed', failed_service: 'queue-worker',
       failure_kind: 'transient',
-      diagnostics: { frontend: [{ stage: 'checkout', reason: 'Error', exit_code: 128, events: ['Network timeout'] }] },
+      diagnostics: { 'queue-worker': [{ stage: 'checkout', reason: 'Error', exit_code: 128, events: ['Network timeout'] }] },
     }],
   };
   const builds = `/api/projects/${project.id}/builds/`;
@@ -473,7 +665,8 @@ it('показывает диагностику и повторяет тольк
   const user = userEvent.setup();
   await user.click(await screen.findByText('Сборки и диагностика'));
   expect(await screen.findByText(/Network timeout/)).toBeInTheDocument();
-  expect(screen.getByText(/код 128/)).toBeInTheDocument();
+  expect(screen.getByText(/queue-worker · Временная ошибка/)).toBeInTheDocument();
+  expect(screen.getByText(/queue-worker \/ checkout · Error · код 128/)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Повторить сборку' }));
   expect(api).toHaveBeenCalledWith(builds, expect.objectContaining({
     method: 'POST', body: JSON.stringify({ observed_revision: 4, config_revision: 2, last_build_id: 'old' }),
